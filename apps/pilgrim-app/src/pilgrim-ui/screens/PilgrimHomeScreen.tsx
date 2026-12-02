@@ -31,23 +31,6 @@ import { DevotionalHero } from '../DevotionalHero';
 import { type PilgrimLodge } from '../mock-data';
 import { usePilgrimApp } from '../PilgrimAppProvider';
 
-const categories = [
-  {
-    icon: 'temple-hindu' as const,
-    label: 'Near temple',
-    labelMr: 'मंदिराजवळ',
-    quick: 'near-temple',
-  },
-  {
-    icon: 'account-group' as const,
-    label: 'Family stays',
-    labelMr: 'कुटुंबासाठी',
-    quick: 'family',
-  },
-  { icon: 'wallet-outline' as const, label: 'Budget', labelMr: 'बजेट', quick: 'budget' },
-  { icon: 'car' as const, label: 'Parking', labelMr: 'पार्किंग', quick: 'parking' },
-];
-
 // How many featured lodges show in the "Loved by pilgrims" strip. Only
 // these use summary data; full details are requested only on the detail screen.
 const FEATURED_LODGE_COUNT = 4;
@@ -149,21 +132,23 @@ export function PilgrimHomeScreen() {
       )}
 
       <View className="gap-4">
-        <SectionTitle title={t('Find your kind of stay', 'तुमच्या पसंतीचा निवास')} />
-        <View className="flex-row justify-between gap-2">
-          {categories.map((category) => (
+        <SectionTitle title={t('Useful Information', 'उपयुक्त माहिती')} />
+        <View className="flex-row justify-between gap-3">
+          {[
+            { icon: 'television-play' as const, label: 'Live Darshan', route: '/(app)/live-darshan' },
+            { icon: 'car' as const, label: 'Parking Location', route: '/(app)/parking-locations' },
+          ].map((item) => (
             <Pressable
-              className="min-h-24 flex-1 items-center justify-center gap-2 rounded-2xl border border-warm-100 bg-white px-1 active:bg-saffron-50"
-              key={category.quick}
-              onPress={() =>
-                router.push({ pathname: '/(app)/lodges', params: { quick: category.quick } })
-              }
+              accessibilityRole="button"
+              className="min-h-24 flex-1 items-center justify-center gap-2 rounded-2xl border border-warm-100 bg-white px-2 active:bg-saffron-50"
+              key={item.label}
+              onPress={() => router.push(item.route)}
             >
               <View className="h-11 w-11 items-center justify-center rounded-2xl bg-saffron-50">
-                <MaterialCommunityIcons color={ui.saffronDeep} name={category.icon} size={23} />
+                <MaterialCommunityIcons color={ui.saffronDeep} name={item.icon} size={23} />
               </View>
               <Text className="text-center text-[11px] font-bold text-warm-700" numberOfLines={2}>
-                {t(category.label, category.labelMr)}
+                {item.label}
               </Text>
             </Pressable>
           ))}

@@ -432,6 +432,22 @@ async function seedLodge(
 }
 
 async function main(): Promise<void> {
+  await prisma.parkingLocation.upsert({
+    create: {
+      address: 'Tuljapur, Maharashtra',
+      description: 'Official parking location near Shri Tulja Bhavani Temple.',
+      displayOrder: 0,
+      googleMapsLink: 'https://maps.app.goo.gl/Z6RrV8voHdySbCBr7',
+      isActive: true,
+      isFestivalSpecific: false,
+      name: 'Temple Parking',
+      status: 'AVAILABLE',
+      type: 'TEMPLE',
+    },
+    update: {},
+    where: { googleMapsLink: 'https://maps.app.goo.gl/Z6RrV8voHdySbCBr7' },
+  });
+
   await prisma.user.upsert({
     create: {
       displayName: 'Tuljai Operations',

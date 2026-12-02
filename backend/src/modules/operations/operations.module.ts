@@ -15,6 +15,11 @@ import { FestivalOperationsService } from './festival-operations.service';
 import { OperationsTelemetry } from './operations-telemetry';
 import { OperationsController } from './operations.controller';
 import { OperationsService } from './operations.service';
+import {
+  AdminParkingLocationsController,
+  ParkingLocationsController,
+} from './parking-locations.controller';
+import { ParkingLocationsService } from './parking-locations.service';
 
 @Module({
   imports: [
@@ -26,11 +31,17 @@ import { OperationsService } from './operations.service';
     PaymentsModule,
     NotificationsModule,
   ],
-  controllers: [OperationsController, FestivalOperationsController],
+  controllers: [
+    OperationsController,
+    FestivalOperationsController,
+    ParkingLocationsController,
+    AdminParkingLocationsController,
+  ],
   providers: [
     DashboardOperationsService,
     OperationsService,
     FestivalOperationsService,
+    ParkingLocationsService,
     OperationsTelemetry,
     { provide: APP_INTERCEPTOR, useExisting: OperationsTelemetry },
   ],

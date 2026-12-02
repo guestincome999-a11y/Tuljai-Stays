@@ -14,6 +14,8 @@ import { AdminIcon } from '../../../src/components/AdminIcon';
 import { PermissionGate } from '../../../src/components/PermissionGate';
 import { useFestivalOperations } from '../../../src/hooks/useFestivalOperations';
 
+import { ParkingManagement } from './ParkingManagement';
+
 import './festival.css';
 
 const reasons = [
@@ -299,6 +301,7 @@ function FestivalControl() {
               <small>Confirmation and an audit reason required</small>
             </div>
           </section>
+          <ParkingManagement festivalMode={data.mode.enabled} />
           <section aria-labelledby="overview-title">
             <div className="fc-section-title">
               <h3 id="overview-title">Live operational overview</h3>
