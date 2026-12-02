@@ -537,13 +537,13 @@ export class FestivalOperationsService {
           'Only pending gateway verification can be retried. Allocation recovery requires review.',
         );
       const claim = await tx.paymentIntent.updateMany({
-        where: { id, status: 'PENDING', nextCheckAt: { lte: new Date() } },
+        // Replace the scheduled poll time with a short claim, even when the
+        // automatic worker has put this order into its next-check backoff.
+        where: { id, status: 'PENDING', nextCheckAt: current.nextCheckAt },
         data: { nextCheckAt: new Date(Date.now() + 60000), attempts: { increment: 1 } },
       });
       if (!claim.count)
-        throw new ConflictException(
-          'Verification is already running or cooling down. Refresh shortly.',
-        );
+        throw new ConflictException('Verification is already running. Refresh shortly.');
       await tx.auditLog.create({
         data: {
           actorUserId,

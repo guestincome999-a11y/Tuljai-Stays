@@ -86,8 +86,8 @@ export function useFestivalOperations(query: FestivalQuery) {
     };
     window.addEventListener('online', recover);
     document.addEventListener('visibilitychange', recover);
-    // Slow reconciliation also catches missed packets while a socket still appears connected.
-    const timer = setInterval(recover, connected ? 60000 : 45000);
+    // Keep payment recovery rows current while the control center is open.
+    const timer = setInterval(recover, connected ? 10_000 : 45_000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('online', recover);

@@ -760,9 +760,10 @@ function FestivalControl() {
               <Link href="/admin/finance">Finance records ↗</Link>
             </div>
             <p className="muted-copy">
-              Oldest 20 pending / recovery intents. Retries query the gateway through existing
-              reconciliation; captured allocation conflicts require review. Webhook errors appear in
-              measured endpoint failures; there is no durable webhook failure queue.
+              Oldest 20 pending / recovery intents. Pending orders are checked against Razorpay at
+              least every five minutes, and webhook updates trigger an earlier check. While this
+              page is open, it refreshes every ten seconds. Admin retries query Razorpay immediately;
+              captured allocation conflicts require review.
             </p>
             <div className="fc-table-wrap">
               <table className="fc-table">
