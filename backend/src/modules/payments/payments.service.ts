@@ -25,6 +25,8 @@ import type { PaymentProvider } from './payment-provider';
 import { RazorpayProvider } from './providers/razorpay.provider';
 import { RefundsService } from './refunds.service';
 
+const PAYMENT_RECONCILIATION_MAX_DELAY_MS = 5 * 60_000;
+
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
@@ -562,12 +564,13 @@ export class PaymentsService {
     }
   }
 
-  public async reconcilePending(): Promise<void> {
+  public async reconcilePending(): Promise<boolean> {
     const due = await this.prisma.paymentIntent.findMany({
       where: { status: 'PENDING', nextCheckAt: { lte: new Date() } },
       orderBy: { nextCheckAt: 'asc' },
       take: 10,
     });
+    const checks: Promise<void>[] = [];
     for (const intent of due) {
       // A DB-backed lease avoids duplicate gateway calls across backend instances.
       const claim = await this.prisma.paymentIntent.updateMany({
@@ -575,15 +578,23 @@ export class PaymentsService {
         data: {
           attempts: { increment: 1 },
           nextCheckAt: new Date(
-            Date.now() + Math.min(3_600_000, 60_000 * 2 ** Math.min(intent.attempts, 6)),
+            Date.now() +
+              Math.min(
+                PAYMENT_RECONCILIATION_MAX_DELAY_MS,
+                60_000 * 2 ** Math.min(intent.attempts, 6),
+              ),
           ),
         },
       });
       if (claim.count)
-        await this.reconcileOrder(intent.providerOrderId).catch(() =>
-          this.logger.warn('Payment reconciliation gateway read failed'),
+        checks.push(
+          this.reconcileOrder(intent.providerOrderId).catch(() =>
+            this.logger.warn('Payment reconciliation gateway read failed'),
+          ),
         );
     }
+    await Promise.all(checks);
+    return checks.length > 0;
   }
 
   /**
