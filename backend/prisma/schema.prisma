@@ -269,6 +269,13 @@ enum ReviewReportStatus {
   ACTION_TAKEN
 }
 
+enum ParkingStatus {
+  AVAILABLE
+  SLIGHTLY_BUSY
+  BUSY
+  FULL
+}
+
 model User {
   id                       String                    @id @default(uuid()) @db.Uuid
   phoneNumber              String?                   @unique @map("phone_number")
@@ -1217,6 +1224,27 @@ model SystemSetting {
 
   @@index([isPublic])
   @@map("system_settings")
+}
+
+model ParkingLocation {
+  id                 String        @id @default(uuid()) @db.Uuid
+  name               String
+  description        String?
+  address            String?
+  googleMapsLink     String        @unique @map("google_maps_link")
+  latitude           Float?
+  longitude          Float?
+  type               String        @default("PUBLIC")
+  status             ParkingStatus @default(AVAILABLE)
+  isActive           Boolean       @default(true) @map("is_active")
+  isFestivalSpecific Boolean       @default(false) @map("is_festival_specific")
+  displayOrder       Int           @default(0) @map("display_order")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  @@index([isActive, displayOrder])
+  @@index([isFestivalSpecific, status])
+  @@map("parking_locations")
 }
 
 model FeatureFlag {

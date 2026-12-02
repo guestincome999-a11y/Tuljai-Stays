@@ -18,6 +18,12 @@ import type { UpdateFeatureFlagDto, UpdateSystemSettingDto } from './dto/setting
 
 const DEFAULT_SETTINGS: SystemSetting[] = [
   {
+    key: 'live_darshan_stream_url',
+    description: 'HLS URL for the official Shri Tulja Bhavani Temple live darshan stream',
+    isPublic: true,
+    value: 'https://cdndp.cdn.jio.com/Tulja_Bhavani/Tulja_Bhavani_600.m3u8?cdt=ld9mx1QCVFS8sqls8x1rug',
+  },
+  {
     key: CANCELLATION_POLICY_KEY,
     description: 'Cancellation refund percentages by India calendar days before check-in',
     isPublic: true,
@@ -366,6 +372,22 @@ export class SettingsService {
     )
       throw new BadRequestException('Use Festival Control to update operational configuration');
     if (key === CANCELLATION_POLICY_KEY) parseCancellationPolicy(dto.value);
+    if (key === 'live_darshan_stream_url') {
+      let validHlsUrl = false;
+      if (typeof dto.value === 'string') {
+        try {
+          const parsed = new URL(dto.value.trim());
+          validHlsUrl = parsed.protocol === 'https:' && parsed.pathname.toLowerCase().endsWith('.m3u8');
+        } catch {
+          validHlsUrl = false;
+        }
+      }
+      if (
+        !validHlsUrl
+      ) {
+        throw new BadRequestException('Live Darshan requires an HTTPS HLS .m3u8 URL');
+      }
+    }
     if (key === 'promotional_banners') {
       await this.validatePromotionalBanners(dto.value);
     }

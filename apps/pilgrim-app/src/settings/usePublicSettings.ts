@@ -15,6 +15,7 @@ interface PublicSettingsState {
   supportEmail: string | null;
   supportPhone: string | null;
   termsUrl: string | null;
+  liveDarshanStreamUrl: string;
 }
 
 const initialState: PublicSettingsState = {
@@ -24,6 +25,7 @@ const initialState: PublicSettingsState = {
   supportEmail: null,
   supportPhone: null,
   termsUrl: null,
+  liveDarshanStreamUrl: 'https://cdndp.cdn.jio.com/Tulja_Bhavani/Tulja_Bhavani_600.m3u8?cdt=ld9mx1QCVFS8sqls8x1rug',
 };
 
 export function usePublicSettings() {
@@ -46,6 +48,9 @@ export function usePublicSettings() {
           supportEmail: readSupportEmail(settings),
           supportPhone: readSupportPhone(settings),
           termsUrl: readPublicUrl(settings, 'terms_url'),
+          liveDarshanStreamUrl:
+            readHlsUrl(settings) ??
+            'https://cdndp.cdn.jio.com/Tulja_Bhavani/Tulja_Bhavani_600.m3u8?cdt=ld9mx1QCVFS8sqls8x1rug',
         });
       }
     }
@@ -64,6 +69,11 @@ export function usePublicSettings() {
   }, []);
 
   return state;
+}
+
+function readHlsUrl(settings: Awaited<ReturnType<typeof listPublicSettings>>): string | null {
+  const value = readSettingValue(settings, 'live_darshan_stream_url');
+  return value && /^https:\/\/.+\.m3u8(?:\?.*)?$/iu.test(value) ? value : null;
 }
 
 function readPromotionalBanners(

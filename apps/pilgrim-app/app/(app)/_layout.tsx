@@ -38,6 +38,8 @@ export default function AppLayout() {
         options={{ tabBarAccessibilityLabel: 'Guest reviews', title: t('Reviews', 'अभिप्राय') }}
       />
       <Tabs.Screen name="announcements" options={{ href: null, title: 'Announcements' }} />
+      <Tabs.Screen name="live-darshan" options={{ href: null, title: 'Live Darshan', tabBarStyle: { display: 'none' } }} />
+      <Tabs.Screen name="parking-locations" options={{ href: null, title: 'Parking Locations' }} />
       <Tabs.Screen name="notifications" options={{ href: null, title: 'Notifications' }} />
       <Tabs.Screen name="pass" options={{ href: null, title: t('Pass', 'पास') }} />
       <Tabs.Screen
