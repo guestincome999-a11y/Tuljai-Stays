@@ -32,6 +32,24 @@ const statusLabels: Record<ParkingStatus, string> = {
   FULL: 'Full',
 };
 
+/** Only submit fields accepted by the parking write DTO. API responses also
+ * contain database-managed metadata that must never be sent back on PATCH. */
+function toParkingInput(location: ParkingLocation): ParkingInput {
+  return {
+    address: location.address,
+    description: location.description,
+    displayOrder: location.displayOrder,
+    googleMapsLink: location.googleMapsLink,
+    isActive: location.isActive,
+    isFestivalSpecific: location.isFestivalSpecific,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    name: location.name,
+    status: location.status,
+    type: location.type,
+  };
+}
+
 function isGoogleMapsUrl(value: string) {
   try {
     const url = new URL(value);
@@ -98,7 +116,7 @@ export function ParkingManagement({ festivalMode }: { festivalMode: boolean }) {
     setBusy(true);
     setError('');
     try {
-      await saveParkingLocation(item.id, { ...item, status });
+      await saveParkingLocation(item.id, { ...toParkingInput(item), status });
       await refresh();
       setMessage(`${item.name} status updated.`);
     } catch (failure) {
@@ -137,7 +155,10 @@ export function ParkingManagement({ festivalMode }: { festivalMode: boolean }) {
   async function toggleEnabled(item: ParkingLocation) {
     setBusy(true);
     try {
-      await saveParkingLocation(item.id, { ...item, isActive: !item.isActive });
+      await saveParkingLocation(item.id, {
+        ...toParkingInput(item),
+        isActive: !item.isActive,
+      });
       await refresh();
     } catch {
       setError('Could not change parking availability.');
@@ -214,7 +235,7 @@ export function ParkingManagement({ festivalMode }: { festivalMode: boolean }) {
                 type="button"
                 onClick={() => {
                   setEditing(item.id);
-                  setDraft({ ...item });
+                  setDraft(toParkingInput(item));
                 }}
               >
                 Edit
