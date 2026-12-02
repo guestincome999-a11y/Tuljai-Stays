@@ -18,9 +18,12 @@ import type {
 interface RazorpayOrderResponse {
   id: string;
   amount: number;
+  amount_paid?: number;
+  attempts?: number;
   currency: string;
   status: string;
   receipt: string;
+  created_at?: number;
 }
 
 /** An explicit 4xx rejection, unlike an unknown network/5xx outcome. */
@@ -181,6 +184,12 @@ export class RazorpayProvider implements PaymentProvider {
       { method: 'GET' },
     );
     return result.items;
+  }
+
+  public async getOrder(orderId: string): Promise<RazorpayOrderResponse> {
+    return this.request<RazorpayOrderResponse>(`/orders/${encodeURIComponent(orderId)}`, {
+      method: 'GET',
+    });
   }
 
   public async getOrderPayments(orderId: string): Promise<RazorpayPaymentResponse[]> {

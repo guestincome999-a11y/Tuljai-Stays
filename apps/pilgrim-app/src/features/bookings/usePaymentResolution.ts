@@ -5,20 +5,21 @@ import { AppState } from 'react-native';
 import type { PaymentRecoveryStatus } from './api/bookings-api';
 import { onPaymentUpdate } from './payment-outcome';
 
-const delays = [0, 1500, 3000, 6000, 10000, 15000, 30000];
+const delays = [0, 1500, 3000, 6000, 10000, 15000, 30000, 60000, 120000, 300000];
 
 /** Bounded reconciliation only while a checkout outcome is uncertain; refresh again on foreground. */
 export function usePaymentResolution(
   read: (orderId: string) => Promise<PaymentRecoveryStatus>,
   confirmed: (bookingId: string, booking?: Booking | null) => void,
+  expired?: (orderId: string) => void | Promise<void>,
 ) {
   const [state, setState] = useState<{
     orderId: string;
-    phase: 'VERIFYING' | 'PENDING' | 'FAILED';
+    phase: 'VERIFYING' | 'PENDING' | 'FAILED' | 'EXPIRED';
     message: string;
   } | null>(null);
-  const readers = useRef({ read, confirmed });
-  readers.current = { read, confirmed };
+  const readers = useRef({ read, confirmed, expired });
+  readers.current = { read, confirmed, expired };
   const [revision, setRevision] = useState(0);
   const [retryCheckout, setRetryCheckout] = useState<PaymentRecoveryStatus['retryCheckout']>(null);
   const clear = useCallback(() => {
@@ -69,7 +70,7 @@ export function usePaymentResolution(
   );
 
   useEffect(() => {
-    if (!state || state.phase === 'FAILED') return;
+    if (!state || state.phase === 'FAILED' || state.phase === 'EXPIRED') return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let attempt = 0;
@@ -78,6 +79,17 @@ export function usePaymentResolution(
         const result = await readers.current.read(state.orderId);
         if (!active) return;
         setRetryCheckout(result.retryCheckout);
+        if (result.status === 'EXPIRED' || result.gatewayStatus === 'expired') {
+          setRetryCheckout(null);
+          await readers.current.expired?.(state.orderId);
+          if (active)
+            setState({
+              orderId: state.orderId,
+              phase: 'EXPIRED',
+              message: 'This unpaid payment order expired. Start a new checkout to pay.',
+            });
+          return;
+        }
         if (result.status === 'CONFIRMED' && result.bookingId) {
           setState(null);
           readers.current.confirmed(result.bookingId, result.booking);
@@ -99,10 +111,11 @@ export function usePaymentResolution(
       } catch {
         /* Offline/timeout remains pending, never failed. */
       }
-      if (active && attempt < delays.length)
-        timer = setTimeout(() => {
-          void check();
-        }, delays[attempt++]);
+      if (active) {
+        const nextDelay = delays[Math.min(attempt, delays.length - 1)]!;
+        attempt++;
+        timer = setTimeout(() => void check(), nextDelay);
+      }
     };
     if (state.phase === 'VERIFYING') {
       // A hung HTTP request must not leave an indefinite blocking loader.

@@ -139,7 +139,10 @@ export class NotificationEventsService {
       !['ACCEPTED', 'QR_GENERATED'].includes(booking.status)
     )
       return;
-    const intent = await this.prisma.paymentIntent.findUnique({ where: { bookingId } });
+    const intent = await this.prisma.paymentIntent.findFirst({
+      where: { bookingId, status: 'CONFIRMED' },
+      orderBy: { createdAt: 'desc' },
+    });
     await this.notificationsService.create({
       bookingId,
       lodgeId: booking.lodgeId,

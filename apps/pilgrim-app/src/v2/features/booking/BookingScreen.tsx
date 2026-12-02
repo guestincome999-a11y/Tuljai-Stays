@@ -146,6 +146,12 @@ export function BookingScreen({
     hold.consume();
     complete(id, 'ONLINE', booking);
     if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+  }, async () => {
+    if (session.user?.id) await clearPendingPayment(session.user.id);
+    activeOrder.current = null;
+    hold.cancelPayment();
+    await hold.refresh().catch(() => undefined);
+    setPreparationAllowed(true);
   });
   useEffect(() => {
     let active = true;
@@ -360,7 +366,10 @@ export function BookingScreen({
       <BookingOutcomeScreen
         success={Boolean(outcome)}
         busy={submitting && resolution.state?.phase !== 'PENDING'}
-        pending={!outcome && Boolean(resolution.state && resolution.state.phase !== 'FAILED')}
+        pending={
+          !outcome &&
+          Boolean(resolution.state && !['FAILED', 'EXPIRED'].includes(resolution.state.phase))
+        }
         booking={outcome?.booking}
         continueLabel={
           !outcome && resolution.retryCheckout ? 'Resume previous checkout' : undefined
@@ -372,6 +381,8 @@ export function BookingScreen({
               : 'Booking request sent'
             : resolution.state?.phase === 'FAILED'
               ? 'Payment failed'
+              : resolution.state?.phase === 'EXPIRED'
+                ? 'Payment order expired'
               : resolution.state
                 ? 'Payment verification pending'
                 : 'Booking needs attention'

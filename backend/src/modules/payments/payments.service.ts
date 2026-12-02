@@ -26,6 +26,7 @@ import { RazorpayProvider } from './providers/razorpay.provider';
 import { RefundsService } from './refunds.service';
 
 const PAYMENT_RECONCILIATION_MAX_DELAY_MS = 5 * 60_000;
+const UNPAID_ORDER_EXPIRY_MS = 10 * 60_000;
 
 @Injectable()
 export class PaymentsService {
@@ -93,12 +94,38 @@ export class PaymentsService {
       Array<{ provider_order_id: string | null }>
     >`
       SELECT provider_order_id FROM payment_collections WHERE booking_id = ${bookingId}::uuid AND method = 'ONLINE' ORDER BY created_at DESC LIMIT 1`;
-    const preparedOrder = priorCollections[0]?.provider_order_id
-      ? null
-      : await createIdempotentPaymentOrder(
+    const priorOrderId = priorCollections[0]?.provider_order_id ?? null;
+    const priorIntent = priorOrderId
+      ? await this.prisma.paymentIntent.findUnique({ where: { providerOrderId: priorOrderId } })
+      : null;
+    if (priorOrderId && priorIntent?.status === 'EXPIRED') {
+      const [previousPayments, previousOrder] = await Promise.all([
+        this.razorpayProvider.getOrderPayments(priorOrderId),
+        this.razorpayProvider.getOrder(priorOrderId),
+      ]);
+      const remainsUnpaid =
+        (previousPayments.length === 0 &&
+          previousOrder.status === 'created' &&
+          previousOrder.attempts === 0 &&
+          previousOrder.amount_paid === 0) ||
+        (previousPayments.length > 0 &&
+          previousPayments.every((payment) => payment.status === 'failed') &&
+          previousOrder.status !== 'paid' &&
+          previousOrder.amount_paid === 0);
+      if (!remainsUnpaid) {
+        await this.reconcileOrder(priorOrderId, previousPayments, previousOrder);
+        throw new ConflictException(
+          'The previous payment is still being checked. Do not start another payment yet.',
+        );
+      }
+    }
+    const preparedOrder =
+      priorOrderId && priorIntent?.status !== 'EXPIRED'
+        ? null
+        : await createIdempotentPaymentOrder(
           this.prisma,
           this.razorpayProvider,
-          `booking:${bookingId}`,
+          priorOrderId ? `booking:${bookingId}:after:${priorOrderId}` : `booking:${bookingId}`,
           {
             amount: Math.round(Number(initial.totalAmount) * 100),
             bookingId,
@@ -136,24 +163,29 @@ export class PaymentsService {
         }
 
         if (existing[0]?.provider_order_id) {
-          await tx.paymentIntent.upsert({
+          const existingIntent = await tx.paymentIntent.findUnique({
             where: { providerOrderId: existing[0].provider_order_id },
-            update: {},
-            create: {
-              lockCode: `legacy:${bookingId}`,
-              pilgrimUserId,
-              providerOrderId: existing[0].provider_order_id,
-              bookingId,
-              amount: Number(booking.totalAmount),
-            },
           });
-          return {
-            bookingId,
-            keyId: process.env.RAZORPAY_KEY_ID,
-            orderId: existing[0].provider_order_id,
-            amount: amountPaise,
-            currency: 'INR',
-          };
+          if (existingIntent?.status !== 'EXPIRED') {
+            await tx.paymentIntent.upsert({
+              where: { providerOrderId: existing[0].provider_order_id },
+              update: {},
+              create: {
+                lockCode: `legacy:${bookingId}`,
+                pilgrimUserId,
+                providerOrderId: existing[0].provider_order_id,
+                bookingId,
+                amount: Number(booking.totalAmount),
+              },
+            });
+            return {
+              bookingId,
+              keyId: process.env.RAZORPAY_KEY_ID,
+              orderId: existing[0].provider_order_id,
+              amount: amountPaise,
+              currency: 'INR',
+            };
+          }
         }
 
         const order = preparedOrder;
@@ -176,7 +208,7 @@ export class PaymentsService {
 
         await tx.paymentIntent.create({
           data: {
-            lockCode: `legacy:${bookingId}`,
+            lockCode: `legacy:${bookingId}:${order.orderId}`,
             pilgrimUserId,
             providerOrderId: order.orderId,
             bookingId,
@@ -281,9 +313,16 @@ export class PaymentsService {
       where: { providerOrderId: orderId, pilgrimUserId: user.id },
     });
     if (!intent) throw new NotFoundException('Payment intent not found');
-    const payments =
-      intent.status === 'PENDING' ? await this.razorpayProvider.getOrderPayments(orderId) : [];
-    await this.reconcileOrder(orderId, payments);
+    const shouldCheckGateway = ['PENDING', 'EXPIRED'].includes(intent.status);
+    let payments: Awaited<ReturnType<RazorpayProvider['getOrderPayments']>> = [];
+    let order: Awaited<ReturnType<RazorpayProvider['getOrder']>> | null = null;
+    if (shouldCheckGateway) {
+      [payments, order] = await Promise.all([
+        this.razorpayProvider.getOrderPayments(orderId),
+        this.razorpayProvider.getOrder(orderId),
+      ]);
+    }
+    await this.reconcileOrder(orderId, payments, order ?? undefined);
     const latest = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id: intent.id } });
     let retryCheckout = null;
     if (latest.status === 'PENDING' && latest.guestDetails && !latest.bookingId) {
@@ -296,27 +335,17 @@ export class PaymentsService {
         },
         include: { lodge: { select: { name: true } } },
       });
-      if (!lock) {
-        // The gateway may still settle an interrupted bank flow. Expiry is
-        // not proof of failure, so stop offering a fresh payment and surface it.
-        await this.prisma.paymentIntent.updateMany({
-          where: { id: latest.id, status: 'PENDING' },
-          data: { status: 'RECOVERY_REQUIRED', lastError: 'HOLD_EXPIRED_PAYMENT_STATUS_UNCERTAIN' },
-        });
-        const current = await this.prisma.paymentIntent.findUniqueOrThrow({
-          where: { id: latest.id },
-        });
-        return {
-          status: current.status,
-          bookingId: current.bookingId,
-          recoveryRequired: current.status === 'RECOVERY_REQUIRED',
-          retryCheckout: null,
-        };
-      }
-      if (
-        lock &&
-        !payments.some((payment) => ['authorized', 'captured'].includes(payment.status))
-      ) {
+      const noPaymentAttempt =
+        payments.length === 0 &&
+        order?.status === 'created' &&
+        order.attempts === 0 &&
+        order.amount_paid === 0;
+      const everyAttemptFailed =
+        payments.length > 0 &&
+        payments.every((payment) => payment.status === 'failed') &&
+        order?.status !== 'paid' &&
+        order?.amount_paid === 0;
+      if (lock && (noPaymentAttempt || everyAttemptFailed)) {
         retryCheckout = {
           lodgeName: lock.lodge.name,
           checkInDate: lock.checkInDate.toISOString().slice(0, 10),
@@ -335,9 +364,14 @@ export class PaymentsService {
     return {
       status: latest.status,
       gatewayStatus:
-        payments.find((p) => p.status === 'captured')?.status ??
-        payments.find((p) => p.status === 'authorized')?.status ??
-        (payments.length && payments.every((p) => p.status === 'failed') ? 'failed' : 'pending'),
+        latest.status === 'EXPIRED'
+          ? 'expired'
+          : payments.find((p) => p.status === 'captured')?.status ??
+            payments.find((p) => p.status === 'authorized')?.status ??
+            payments.find((p) => p.status === 'created')?.status ??
+            (payments.length > 0 && payments.every((p) => p.status === 'failed')
+              ? 'failed'
+              : 'pending'),
       booking:
         latest.status === 'CONFIRMED' && latest.bookingId
           ? await this.bookingsService.getBookingById(latest.bookingId, user)
@@ -482,6 +516,7 @@ export class PaymentsService {
   public async reconcileOrder(
     orderId: string,
     knownPayments?: Awaited<ReturnType<RazorpayProvider['getOrderPayments']>>,
+    knownOrder?: Awaited<ReturnType<RazorpayProvider['getOrder']>>,
   ): Promise<void> {
     const intent = await this.prisma.paymentIntent.findUnique({
       where: { providerOrderId: orderId },
@@ -510,6 +545,67 @@ export class PaymentsService {
         payments.some((item) => ['authorized', 'created'].includes(item.status))
       ) {
         await recordUncapturedPaymentOutcome(this.prisma, orderId, 'PENDING');
+      }
+      const orderAgeMs = Date.now() - intent.createdAt.getTime();
+      if (intent.status === 'EXPIRED' && payments.length > 0) {
+        const stillPendingAtGateway = payments.some((item) =>
+          ['created', 'authorized'].includes(item.status),
+        );
+        if (stillPendingAtGateway) {
+          await this.prisma.paymentIntent.updateMany({
+            where: { id: intent.id, status: 'EXPIRED' },
+            data: { status: 'PENDING', lastError: null, nextCheckAt: new Date() },
+          });
+        }
+      }
+      if (orderAgeMs >= UNPAID_ORDER_EXPIRY_MS && intent.status === 'PENDING') {
+        const order = knownOrder ?? (await this.razorpayProvider.getOrder(orderId));
+        const noPaymentAttempt =
+          payments.length === 0 &&
+          order.status === 'created' &&
+          order.attempts === 0 &&
+          order.amount_paid === 0;
+        const everyAttemptFailed =
+          payments.length > 0 &&
+          payments.every((item) => item.order_id === orderId && item.status === 'failed') &&
+          order.status !== 'paid' &&
+          order.amount_paid === 0;
+        if (noPaymentAttempt || everyAttemptFailed) {
+          if (intent.bookingId)
+            await recordUncapturedPaymentOutcome(this.prisma, orderId, 'FAILED');
+          const expiredAt = new Date();
+          await this.prisma.paymentIntent.updateMany({
+            where: {
+              id: intent.id,
+              status: 'PENDING',
+              createdAt: { lte: new Date(expiredAt.getTime() - UNPAID_ORDER_EXPIRY_MS) },
+            },
+            data: { status: 'EXPIRED', lastError: 'UNPAID_ORDER_EXPIRED', updatedAt: expiredAt },
+          });
+          await this.prisma.bookingLock.updateMany({
+            where: { lockCode: intent.lockCode, providerOrderId: orderId, status: 'ACTIVE' },
+            data: { status: 'EXPIRED', expiresAt: expiredAt },
+          });
+          return;
+        }
+      }
+      const everyAttemptFailed =
+        payments.length > 0 &&
+        payments.every((item) => item.status === 'failed') &&
+        knownOrder?.status !== 'paid' &&
+        knownOrder?.amount_paid === 0;
+      if (
+        intent.status === 'EXPIRED' &&
+        knownOrder &&
+        (!everyAttemptFailed || knownOrder.amount_paid > 0) &&
+        (knownOrder.status === 'paid' ||
+          knownOrder.status === 'attempted' ||
+          payments.some((item) => ['created', 'authorized'].includes(item.status)))
+      ) {
+        await this.prisma.paymentIntent.updateMany({
+          where: { id: intent.id, status: 'EXPIRED' },
+          data: { status: 'PENDING', lastError: null, nextCheckAt: new Date() },
+        });
       }
       return;
     }
@@ -565,8 +661,18 @@ export class PaymentsService {
   }
 
   public async reconcilePending(): Promise<boolean> {
+    const now = new Date();
     const due = await this.prisma.paymentIntent.findMany({
-      where: { status: 'PENDING', nextCheckAt: { lte: new Date() } },
+      where: {
+        status: 'PENDING',
+        OR: [
+          { nextCheckAt: { lte: now } },
+          {
+            createdAt: { lte: new Date(now.getTime() - UNPAID_ORDER_EXPIRY_MS) },
+            nextCheckAt: { gt: now },
+          },
+        ],
+      },
       orderBy: { nextCheckAt: 'asc' },
       take: 10,
     });
@@ -577,13 +683,17 @@ export class PaymentsService {
         where: { id: intent.id, status: 'PENDING', nextCheckAt: intent.nextCheckAt },
         data: {
           attempts: { increment: 1 },
-          nextCheckAt: new Date(
-            Date.now() +
-              Math.min(
-                PAYMENT_RECONCILIATION_MAX_DELAY_MS,
-                60_000 * 2 ** Math.min(intent.attempts, 6),
-              ),
-          ),
+          nextCheckAt: (() => {
+            const now = Date.now();
+            const nextInterval = Math.min(
+              PAYMENT_RECONCILIATION_MAX_DELAY_MS,
+              60_000 * 2 ** Math.min(intent.attempts, 6),
+            );
+            const expiryAt = intent.createdAt.getTime() + UNPAID_ORDER_EXPIRY_MS;
+            return new Date(
+              now < expiryAt ? Math.min(now + nextInterval, expiryAt) : now + nextInterval,
+            );
+          })(),
         },
       });
       if (claim.count)

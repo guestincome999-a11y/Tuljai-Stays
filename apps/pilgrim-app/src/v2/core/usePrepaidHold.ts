@@ -162,6 +162,8 @@ export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: Stay
     beginPayment: () => {
       paymentStartedRef.current = true;
     },
+    /** Replace an order that the server authoritatively expired as unpaid. */
+    refresh: () => prepare(true),
     /** Call when the sheet was dismissed: the hold is still good for another attempt. */
     cancelPayment: () => {
       paymentStartedRef.current = false;

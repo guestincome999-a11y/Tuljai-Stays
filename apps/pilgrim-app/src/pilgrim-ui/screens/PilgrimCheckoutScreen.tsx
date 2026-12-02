@@ -132,6 +132,13 @@ export function PilgrimCheckoutScreen() {
     setPaymentMethod('ONLINE');
     prepaidRef.current = null;
     if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
+  }, async () => {
+    if (auth.user?.id) await clearPendingPayment(auth.user.id);
+    activeOrder.current = null;
+    prepaidRef.current = null;
+    prepaidAttemptRef.current = null;
+    paymentStartedRef.current = false;
+    setPreparationAllowed(true);
   });
   useEffect(() => {
     let active = true;
@@ -707,7 +714,8 @@ export function PilgrimCheckoutScreen() {
         success={Boolean(completedBookingId)}
         busy={submitting && resolution.state?.phase !== 'PENDING'}
         pending={
-          !completedBookingId && Boolean(resolution.state && resolution.state.phase !== 'FAILED')
+          !completedBookingId &&
+          Boolean(resolution.state && !['FAILED', 'EXPIRED'].includes(resolution.state.phase))
         }
         booking={confirmedBooking}
         continueLabel={
@@ -720,6 +728,8 @@ export function PilgrimCheckoutScreen() {
               : 'Booking request sent'
             : resolution.state?.phase === 'FAILED'
               ? 'Payment failed'
+              : resolution.state?.phase === 'EXPIRED'
+                ? 'Payment order expired'
               : resolution.state
                 ? 'Payment verification pending'
                 : 'Booking needs attention'

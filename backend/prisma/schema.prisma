@@ -1428,7 +1428,7 @@ model PaymentIntent {
   amount            Decimal  @db.Decimal(10, 2)
   currency          String   @default("INR")
   guestDetails      Json?    @map("guest_details")
-  bookingId         String?  @unique @map("booking_id") @db.Uuid
+  bookingId         String?  @map("booking_id") @db.Uuid
   status            String   @default("PENDING")
   lastError         String?  @map("last_error")
   attempts          Int      @default(0)
@@ -1438,6 +1438,7 @@ model PaymentIntent {
 
   @@index([status, nextCheckAt])
   @@index([status, updatedAt], map: "payment_intents_status_updated_at_idx")
+  @@index([bookingId])
   @@map("payment_intents")
 }
 
