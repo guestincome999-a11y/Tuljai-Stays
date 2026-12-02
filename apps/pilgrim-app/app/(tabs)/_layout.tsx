@@ -6,6 +6,8 @@ import { TabBar } from '../../src/v2/shell/TabBar';
 export default function TabsLayout() {
   return (
     <Tabs
+      initialRouteName="index"
+      backBehavior="history"
       screenOptions={{ headerShown: false, tabBarHideOnKeyboard: true }}
       tabBar={(props: BottomTabBarProps) => <TabBar {...props} />}
     >
