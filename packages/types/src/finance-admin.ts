@@ -57,3 +57,94 @@ export interface AdminSettlementHistoryPage {
   totalItems: number;
   totalPages: number;
 }
+
+/* ------------------------------------------------------- payment attempts */
+
+/**
+ * One row per online checkout attempt by a pilgrim (paid, abandoned, failed or stuck).
+ * NEEDS_REVIEW = money was captured but the booking could not be created.
+ */
+export type AdminPaymentAttemptStatus =
+  | 'PENDING'
+  | 'BANK_PENDING'
+  | 'PAID'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'NEEDS_REVIEW';
+
+export interface AdminPaymentAttemptRow {
+  amount: string;
+  attempts: number;
+  bankPendingUntil: ISODateTime | null;
+  bookingCode: string | null;
+  bookingId: UUID | null;
+  checkInDate: string | null;
+  checkOutDate: string | null;
+  createdAt: ISODateTime;
+  id: UUID;
+  lastError: string | null;
+  lodgeName: string | null;
+  pilgrimName: string;
+  pilgrimPhone: string | null;
+  providerOrderId: string;
+  providerPaymentId: string | null;
+  resolution: 'MANUAL_PAID' | 'MANUAL_FAILED' | 'BANK_PENDING' | null;
+  resolutionReason: string | null;
+  resolutionReference: string | null;
+  resolvedAt: ISODateTime | null;
+  resolvedByName: string | null;
+  status: AdminPaymentAttemptStatus;
+}
+
+export interface AdminPaymentAttemptStatusCount {
+  amount: string;
+  count: number;
+  status: AdminPaymentAttemptStatus;
+}
+
+export interface AdminPaymentAttemptsPage {
+  items: AdminPaymentAttemptRow[];
+  page: number;
+  pageSize: number;
+  statusCounts: AdminPaymentAttemptStatusCount[];
+  totalItems: number;
+  totalPages: number;
+}
+
+export interface AdminPaymentAttemptGatewayPayment {
+  amount: string;
+  id: string;
+  method: string | null;
+  status: string;
+}
+
+export interface AdminPaymentAttemptHistoryItem {
+  action: string;
+  actorName: string | null;
+  createdAt: ISODateTime;
+  detail: string | null;
+}
+
+export interface AdminPaymentAttemptDetail extends AdminPaymentAttemptRow {
+  guest: {
+    adults: number | null;
+    children: number | null;
+    email: string | null;
+    name: string | null;
+    phone: string | null;
+  } | null;
+  /** Live gateway payments for this order; null when the gateway could not be reached. */
+  gatewayPayments: AdminPaymentAttemptGatewayPayment[] | null;
+  history: AdminPaymentAttemptHistoryItem[];
+  /** True when this attempt can still be marked paid / failed / kept pending. */
+  canMarkFailed: boolean;
+  canMarkPaid: boolean;
+  canKeepPending: boolean;
+}
+
+export interface AdminPaymentAttemptActionResult {
+  attempt: AdminPaymentAttemptDetail;
+  /** For Mark Paid: whether a booking could be created from the saved guest details. */
+  bookingCreated?: boolean;
+  message: string;
+}
