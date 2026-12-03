@@ -1433,12 +1433,21 @@ model PaymentIntent {
   lastError         String?  @map("last_error")
   attempts          Int      @default(0)
   nextCheckAt       DateTime @default(now()) @map("next_check_at")
+  /// Admin manual resolution: MANUAL_PAID | MANUAL_FAILED | BANK_PENDING.
+  resolution          String?   @map("resolution")
+  resolutionReference String?   @map("resolution_reference")
+  resolutionReason    String?   @map("resolution_reason")
+  resolvedByUserId    String?   @map("resolved_by_user_id") @db.Uuid
+  resolvedAt          DateTime? @map("resolved_at") @db.Timestamptz
+  bankPendingUntil    DateTime? @map("bank_pending_until") @db.Timestamptz
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
   @@index([status, nextCheckAt])
   @@index([status, updatedAt], map: "payment_intents_status_updated_at_idx")
   @@index([bookingId])
+  @@index([createdAt(sort: Desc)], map: "payment_intents_created_at_idx")
+  @@index([pilgrimUserId, createdAt(sort: Desc)], map: "payment_intents_pilgrim_created_idx")
   @@map("payment_intents")
 }
 
