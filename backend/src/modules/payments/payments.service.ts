@@ -324,6 +324,21 @@ export class PaymentsService {
     }
     await this.reconcileOrder(orderId, payments, order ?? undefined);
     const latest = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id: intent.id } });
+    // An admin decided this attempt is over (marked failed, or kept pending at the bank).
+    // Tell the app it is finished so the pilgrim can start a fresh checkout and booking.
+    if (
+      latest.status === 'FAILED' ||
+      (latest.status === 'PENDING' && latest.resolution === 'BANK_PENDING')
+    ) {
+      return {
+        status: 'EXPIRED',
+        gatewayStatus: 'expired',
+        booking: null,
+        bookingId: null,
+        recoveryRequired: false,
+        retryCheckout: null,
+      };
+    }
     let retryCheckout = null;
     if (latest.status === 'PENDING' && latest.guestDetails && !latest.bookingId) {
       const lock = await this.prisma.bookingLock.findFirst({
