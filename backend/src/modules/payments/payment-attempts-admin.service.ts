@@ -368,24 +368,20 @@ export class PaymentAttemptsAdminService {
     }
     if (intent.status === 'FAILED') throw new ConflictException('This attempt is already marked failed');
 
-    await this.prisma.$transaction([
-      this.prisma.paymentIntent.update({
-        data: {
-          bankPendingUntil: null,
-          lastError: 'ADMIN_MARKED_FAILED',
-          resolution: 'MANUAL_FAILED',
-          resolutionReason: reason,
-          resolvedAt: new Date(),
-          resolvedByUserId: admin.id,
-          status: 'FAILED',
-        },
-        where: { id },
-      }),
-      this.prisma.bookingLock.updateMany({
-        data: { expiresAt: new Date(), status: 'RELEASED' },
-        where: { lockCode: intent.lockCode, status: 'ACTIVE' },
-      }),
-    ]);
+    await this.prisma.paymentIntent.update({
+      data: {
+        bankPendingUntil: null,
+        lastError: 'ADMIN_MARKED_FAILED',
+        resolution: 'MANUAL_FAILED',
+        resolutionReason: reason,
+        resolvedAt: new Date(),
+        resolvedByUserId: admin.id,
+        status: 'FAILED',
+      },
+      where: { id },
+    });
+    // Plain sequential writes: the decision is recorded first, and a held room expires by itself.
+    await this.releaseHold(intent.lockCode);
     if (intent.bookingId) {
       await recordUncapturedPaymentOutcome(this.prisma, intent.providerOrderId, 'FAILED');
     }
@@ -410,25 +406,20 @@ export class PaymentAttemptsAdminService {
     }
     const hours = input.hours ?? BANK_PENDING_DEFAULT_HOURS;
     const until = new Date(Date.now() + hours * 3_600_000);
-    await this.prisma.$transaction([
-      this.prisma.paymentIntent.update({
-        data: {
-          bankPendingUntil: until,
-          lastError: null,
-          nextCheckAt: new Date(),
-          resolution: 'BANK_PENDING',
-          resolutionReason: input.note?.trim() || null,
-          resolvedAt: new Date(),
-          resolvedByUserId: admin.id,
-          status: 'PENDING',
-        },
-        where: { id },
-      }),
-      this.prisma.bookingLock.updateMany({
-        data: { expiresAt: new Date(), status: 'RELEASED' },
-        where: { lockCode: intent.lockCode, status: 'ACTIVE' },
-      }),
-    ]);
+    await this.prisma.paymentIntent.update({
+      data: {
+        bankPendingUntil: until,
+        lastError: null,
+        nextCheckAt: new Date(),
+        resolution: 'BANK_PENDING',
+        resolutionReason: input.note?.trim() || null,
+        resolvedAt: new Date(),
+        resolvedByUserId: admin.id,
+        status: 'PENDING',
+      },
+      where: { id },
+    });
+    await this.releaseHold(intent.lockCode);
     await this.audit(admin, id, 'PAYMENT_ATTEMPT_KEPT_PENDING', {
       from: intent.status,
       hours,
@@ -439,6 +430,16 @@ export class PaymentAttemptsAdminService {
       attempt: await this.detail(id),
       message: `Kept pending from the bank for ${hours} hours. The pilgrim can book again meanwhile.`,
     };
+  }
+
+  /** Frees the room hold so the pilgrim can book again. A failure here is harmless: holds expire. */
+  private async releaseHold(lockCode: string): Promise<void> {
+    await this.prisma.bookingLock
+      .updateMany({
+        data: { expiresAt: new Date(), status: 'RELEASED' },
+        where: { lockCode, status: 'ACTIVE' },
+      })
+      .catch(() => this.logger.warn('Could not release a room hold after a payment decision'));
   }
 
   private async readGatewayPayments(orderId: string): Promise<AdminPaymentAttemptDetail['gatewayPayments']> {
