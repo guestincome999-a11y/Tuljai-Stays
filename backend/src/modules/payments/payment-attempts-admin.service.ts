@@ -139,6 +139,13 @@ function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function toE164(value: string | null): string | null {
+  const digits = (value ?? '').replace(/[\s-]/g, '');
+  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  return null;
+}
+
 @Injectable()
 export class PaymentAttemptsAdminService {
   private readonly logger = new Logger(PaymentAttemptsAdminService.name);
@@ -283,9 +290,24 @@ export class PaymentAttemptsAdminService {
     const lock = await this.prisma.bookingLock.findUnique({ where: { lockCode: intent.lockCode } });
 
     let failure: string | null = null;
-    if (!intent.guestDetails || !lock || lock.providerOrderId !== intent.providerOrderId) {
-      failure = 'Guest details were not saved for this attempt, so no booking could be created.';
+    let usedAccountDetails = false;
+    let guestDto: CreateBookingDto | null = null;
+    if (!lock || lock.providerOrderId !== intent.providerOrderId) {
+      failure = 'The room hold for this attempt no longer exists, so no booking could be created.';
+    } else if (intent.guestDetails) {
+      guestDto = intent.guestDetails as unknown as CreateBookingDto;
     } else {
+      // The pilgrim never reached the Pay tap, so no checkout details were saved. Fall back to
+      // the pilgrim's account details and their latest uploaded ID proof.
+      const fallback = await this.guestFromAccount(intent.pilgrimUserId, intent.lockCode);
+      if (typeof fallback === 'string') failure = fallback;
+      else {
+        guestDto = fallback;
+        usedAccountDetails = true;
+      }
+    }
+
+    if (!failure && lock && guestDto) {
       const snapshot = { expiresAt: lock.expiresAt, status: lock.status };
       let revived = false;
       try {
@@ -297,7 +319,7 @@ export class PaymentAttemptsAdminService {
           revived = revive.count === 1;
         }
         await this.bookingsService.createPrepaidBooking(
-          intent.guestDetails as unknown as CreateBookingDto,
+          guestDto,
           { id: intent.pilgrimUserId, isActive: true, phoneNumber: null, roles: ['PILGRIM'] },
           {
             amount: Math.round(Number(intent.amount) * 100),
@@ -339,6 +361,7 @@ export class PaymentAttemptsAdminService {
       bookingCreated: !failure,
       failure,
       from: intent.status,
+      usedAccountDetails,
       notes: input.notes?.trim() || null,
       reference,
     });
@@ -347,7 +370,9 @@ export class PaymentAttemptsAdminService {
       bookingCreated: !failure,
       message: failure
         ? `Payment recorded, but the booking was not created: ${failure} Refund the pilgrim or rebook them manually.`
-        : 'Marked as paid and the booking has been confirmed.',
+        : usedAccountDetails
+          ? "Marked as paid and the booking has been confirmed. No checkout details were saved, so it uses the pilgrim's account name and phone and their latest ID proof."
+          : 'Marked as paid and the booking has been confirmed.',
     };
   }
 
@@ -429,6 +454,42 @@ export class PaymentAttemptsAdminService {
     return {
       attempt: await this.detail(id),
       message: `Kept pending from the bank for ${hours} hours. The pilgrim can book again meanwhile.`,
+    };
+  }
+
+  /** Guest details from the pilgrim's account when checkout details were never saved. */
+  private async guestFromAccount(userId: string, lockCode: string): Promise<CreateBookingDto | string> {
+    const [user, proof] = await Promise.all([
+      this.prisma.user.findUnique({
+        select: { displayName: true, phoneNumber: true },
+        where: { id: userId },
+      }),
+      this.prisma.guestIdProofUpload.findFirst({
+        orderBy: { createdAt: 'desc' },
+        select: { mimeType: true, originalName: true, sizeBytes: true, storagePath: true },
+        where: { deletedAt: null, userId },
+      }),
+    ]);
+    const name = user?.displayName?.trim();
+    const phone = toE164(user?.phoneNumber ?? null);
+    if (!name || !phone) {
+      return "No checkout details were saved and the pilgrim's account has no name or phone number to use, so no booking could be created.";
+    }
+    if (!proof) {
+      return 'No checkout details or ID proof were saved for this pilgrim, so no booking could be created.';
+    }
+    return {
+      checkoutDateFlexible: false,
+      guestIdProofMimeType: proof.mimeType,
+      guestIdProofOriginalName: proof.originalName,
+      guestIdProofSizeBytes: proof.sizeBytes,
+      guestIdProofStoragePath: proof.storagePath,
+      guestName: name.slice(0, 120),
+      guestPhone: phone,
+      lockCode,
+      numberOfAdults: 1,
+      numberOfChildren: 0,
+      paymentMethod: 'ONLINE',
     };
   }
 
