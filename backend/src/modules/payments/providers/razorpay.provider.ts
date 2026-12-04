@@ -18,7 +18,7 @@ import type {
 interface RazorpayOrderResponse {
   id: string;
   amount: number;
-  amount_paid?: number;
+  amount_paid: number;
   attempts?: number;
   currency: string;
   status: string;
