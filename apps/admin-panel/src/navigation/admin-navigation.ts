@@ -207,6 +207,16 @@ export const adminNavigationItems: AdminNavigationItem[] = [
     tabLabel: 'All Payments',
   },
   {
+    href: '/admin/payments/attempts',
+    label: 'Payment Attempts',
+    permission: 'finance.view',
+    section: 'Finance',
+    icon: 'finance',
+    status: 'ready',
+    tabGroup: 'payments',
+    tabLabel: 'Payment Attempts',
+  },
+  {
     href: '/admin/payments/razorpay',
     label: 'Razorpay Transactions',
     permission: 'finance.view',
