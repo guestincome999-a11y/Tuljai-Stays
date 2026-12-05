@@ -259,7 +259,7 @@ export function PaymentAttemptsView() {
             aria-label="Search payment attempts"
             className="fin-search"
             onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="Search pilgrim, phone, lodge, booking or payment ID"
+            placeholder="Search reference no., pilgrim, phone, lodge, booking or payment ID"
             type="search"
             value={searchInput}
           />
@@ -304,7 +304,10 @@ export function PaymentAttemptsView() {
                       {isOverdue(row) ? <span className="pa-overdue">Review overdue</span> : null}
                     </td>
                     <td className="fin-mono">
-                      {row.providerPaymentId ?? row.resolutionReference ?? row.providerOrderId}
+                      #{row.referenceNumber}
+                      <span className="fin-cell-sub">
+                        {row.providerPaymentId ?? row.resolutionReference ?? row.providerOrderId}
+                      </span>
                     </td>
                     <td>{dateTime(row.createdAt)}</td>
                     <td className="fin-num">{formatMoney(row.amount)}</td>
@@ -489,6 +492,7 @@ function AttemptDetailModal({
                 'Not created'
               ),
           },
+          { label: 'Reference no.', value: <span className="fin-mono">#{detail.referenceNumber}</span> },
           { label: 'Order ID', value: <span className="fin-mono">{detail.providerOrderId}</span> },
           {
             label: 'Payment ID',
