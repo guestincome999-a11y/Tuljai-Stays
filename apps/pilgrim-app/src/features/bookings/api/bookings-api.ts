@@ -250,6 +250,8 @@ export interface PaymentRecoveryStatus {
   status: string;
   bookingId: string | null;
   recoveryRequired: boolean;
+  /** Tracking number (digits, shown as #110001) the pilgrim can quote to support. */
+  referenceNumber?: string;
   retryCheckout: {
     lodgeName: string;
     checkInDate: string;
