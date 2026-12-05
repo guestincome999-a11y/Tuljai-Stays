@@ -88,6 +88,7 @@ export interface AdminPaymentAttemptRow {
   pilgrimPhone: string | null;
   providerOrderId: string;
   providerPaymentId: string | null;
+  referenceNumber: string;
   resolution: 'MANUAL_PAID' | 'MANUAL_FAILED' | 'BANK_PENDING' | null;
   resolutionReason: string | null;
   resolutionReference: string | null;

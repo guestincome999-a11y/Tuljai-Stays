@@ -1421,6 +1421,7 @@ model CommissionPaymentItem {
 
 model PaymentIntent {
   id                String   @id @default(uuid()) @db.Uuid
+  referenceNumber   String   @unique @default(dbgenerated("((nextval('payment_reference_seq'::regclass))::text)")) @map("reference_number")
   lockCode          String   @unique @map("lock_code")
   pilgrimUserId     String   @map("pilgrim_user_id") @db.Uuid
   providerOrderId   String   @unique @map("provider_order_id")
