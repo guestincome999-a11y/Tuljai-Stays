@@ -17,6 +17,7 @@ export function usePaymentResolution(
     orderId: string;
     phase: 'VERIFYING' | 'PENDING' | 'FAILED' | 'EXPIRED';
     message: string;
+    reference?: string;
   } | null>(null);
   const readers = useRef({ read, confirmed, expired });
   readers.current = { read, confirmed, expired };
@@ -79,6 +80,13 @@ export function usePaymentResolution(
         const result = await readers.current.read(state.orderId);
         if (!active) return;
         setRetryCheckout(result.retryCheckout);
+        const reference = result.referenceNumber;
+        if (reference)
+          setState((current) =>
+            current && current.orderId === state.orderId && current.reference !== reference
+              ? { ...current, reference }
+              : current,
+          );
         if (result.status === 'EXPIRED' || result.gatewayStatus === 'expired') {
           setRetryCheckout(null);
           await readers.current.expired?.(state.orderId);
