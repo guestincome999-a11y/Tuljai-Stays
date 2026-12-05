@@ -5,6 +5,13 @@ import { AppState } from 'react-native';
 import type { PaymentRecoveryStatus } from './api/bookings-api';
 import { onPaymentUpdate } from './payment-outcome';
 
+const REFERENCE_MARK = '\n\nPayment reference: #';
+/** Appends the support tracking number to a status message (replacing any earlier one). */
+const withReference = (message: string, reference?: string) => {
+  const base = message.split(REFERENCE_MARK)[0] ?? message;
+  return reference ? `${base}${REFERENCE_MARK}${reference}` : base;
+};
+
 const delays = [0, 1500, 3000, 6000, 10000, 15000, 30000, 60000, 120000, 300000];
 
 /** Bounded reconciliation only while a checkout outcome is uncertain; refresh again on foreground. */
@@ -84,7 +91,7 @@ export function usePaymentResolution(
         if (reference)
           setState((current) =>
             current && current.orderId === state.orderId && current.reference !== reference
-              ? { ...current, reference }
+              ? { ...current, reference, message: withReference(current.message, reference) }
               : current,
           );
         if (result.status === 'EXPIRED' || result.gatewayStatus === 'expired') {
@@ -107,8 +114,10 @@ export function usePaymentResolution(
           setState({
             orderId: state.orderId,
             phase: 'PENDING',
-            message:
+            message: withReference(
               'Payment verification needs support review. Your payment reference is saved. Do not pay again.',
+              reference,
+            ),
           });
           return;
         }
