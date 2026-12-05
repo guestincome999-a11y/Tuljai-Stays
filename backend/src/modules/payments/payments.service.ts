@@ -336,6 +336,7 @@ export class PaymentsService {
         booking: null,
         bookingId: null,
         recoveryRequired: false,
+        referenceNumber: latest.referenceNumber,
         retryCheckout: null,
       };
     }
@@ -393,6 +394,7 @@ export class PaymentsService {
           : null,
       bookingId: latest.bookingId,
       recoveryRequired: latest.status === 'RECOVERY_REQUIRED',
+      referenceNumber: latest.referenceNumber,
       retryCheckout,
     };
   }
