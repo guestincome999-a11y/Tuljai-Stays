@@ -72,6 +72,7 @@ const SELECT_SQL = Prisma.sql`SELECT
   ${PHONE_SQL} AS "pilgrimPhone",
   pi.provider_order_id AS "providerOrderId",
   pi.provider_payment_id AS "providerPaymentId",
+  pi.reference_number AS "referenceNumber",
   pi.resolution,
   pi.resolution_reason AS "resolutionReason",
   pi.resolution_reference AS "resolutionReference",
@@ -97,6 +98,7 @@ interface AttemptDbRow {
   pilgrimPhone: string | null;
   providerOrderId: string;
   providerPaymentId: string | null;
+  referenceNumber: string;
   resolution: AdminPaymentAttemptRow['resolution'];
   resolutionReason: string | null;
   resolutionReference: string | null;
@@ -122,6 +124,7 @@ function toRow(row: AttemptDbRow): AdminPaymentAttemptRow {
     pilgrimPhone: row.pilgrimPhone,
     providerOrderId: row.providerOrderId,
     providerPaymentId: row.providerPaymentId,
+    referenceNumber: row.referenceNumber,
     resolution: row.resolution,
     resolutionReason: row.resolutionReason,
     resolutionReference: row.resolutionReference,
@@ -166,9 +169,9 @@ export class PaymentAttemptsAdminService {
   }): Promise<AdminPaymentAttemptsPage> {
     const base: Prisma.Sql[] = [];
     if (input.search) {
-      const like = `%${input.search}%`;
+      const like = `%${input.search.replace(/^#/u, '')}%`;
       base.push(
-        Prisma.sql`(b.booking_code ILIKE ${like} OR pi.provider_order_id ILIKE ${like}
+        Prisma.sql`(pi.reference_number ILIKE ${like} OR b.booking_code ILIKE ${like} OR pi.provider_order_id ILIKE ${like}
           OR pi.provider_payment_id ILIKE ${like} OR pi.resolution_reference ILIKE ${like}
           OR ${NAME_SQL} ILIKE ${like} OR ${PHONE_SQL} ILIKE ${like} OR l.name ILIKE ${like})`,
       );
