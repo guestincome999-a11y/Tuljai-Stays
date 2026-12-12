@@ -842,9 +842,22 @@ export class PaymentsService {
         await this.preparePrepaidIntent(dto, user);
         intent = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id: intent.id } });
       }
-      const payment = await this.razorpayProvider.getPayment(input.paymentId);
+      let payment = await this.razorpayProvider.getPayment(input.paymentId);
       if (payment.id !== input.paymentId || payment.order_id !== input.orderId)
         throw new BadRequestException('Razorpay payment belongs to a different order');
+      // Razorpay's own status is the source of truth, read right now. A payment that is merely
+      // authorized usually flips to captured within a second or two, so look again briefly
+      // instead of showing "pending" for a payment that is about to succeed.
+      for (let look = 0; look < 3 && payment.status === 'authorized'; look++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        payment = await this.razorpayProvider.getPayment(input.paymentId);
+      }
+      if (payment.status === 'failed') {
+        void this.reconcileOrder(input.orderId).catch(() => undefined);
+        throw new BadRequestException(
+          'Payment failed at the bank. No money was taken; you can retry.',
+        );
+      }
       if (payment.status !== 'captured' || !payment.captured)
         throw new ServiceUnavailableException('Payment verification pending. Do not pay again.');
       if (
