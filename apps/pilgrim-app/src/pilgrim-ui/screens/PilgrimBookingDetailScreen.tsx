@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import RazorpayCheckout from 'react-native-razorpay';
 
+import { getBookingQrMetadata } from '../../features/bookings/api/booking-qr-api';
 import {
   createRazorpayOrder,
   getBookingLodgeContact,
@@ -60,6 +61,7 @@ export function PilgrimBookingDetailScreen() {
   const [cancellationBusy, setCancellationBusy] = useState(false);
   const [paymentAttemptFailed, setPaymentAttemptFailed] = useState<string | null>(null);
   const [justPaidOnline, setJustPaidOnline] = useState(false);
+  const [passBusy, setPassBusy] = useState(false);
   // Pre-create the Razorpay order as soon as this screen can show "Pay &
   // Confirm Now" / "Retry payment", instead of waiting for the tap — so
   // opening the checkout sheet doesn't wait on that round trip first. Mirrors
@@ -198,6 +200,27 @@ export function PilgrimBookingDetailScreen() {
       ],
       { cancelable: false },
     );
+  }
+
+  // Always-available way to reach the stay pass. It re-fetches the latest
+  // booking, makes sure the backend has generated the QR, then opens the
+  // Pass section — so it still works if the tab-bar QR button or the pass
+  // itself has vanished because of a stale or half-loaded booking list.
+  async function openStayPass() {
+    if (passBusy) return;
+    setPassBusy(true);
+    try {
+      await refresh();
+      await getBookingQrMetadata(currentBookingId);
+      router.push({ pathname: '/(app)/pass', params: { bookingId: currentBookingId } });
+    } catch (error) {
+      Alert.alert(
+        t('Could not open your pass', 'पास उघडता आला नाही'),
+        getApiErrorMessage(error, t('Please try again.', 'कृपया पुन्हा प्रयत्न करा.')),
+      );
+    } finally {
+      setPassBusy(false);
+    }
   }
 
   async function payAndConfirmNow() {
@@ -583,6 +606,11 @@ export function PilgrimBookingDetailScreen() {
       ) : null}
 
       <View className="gap-3">
+        {booking.status === 'confirmed' ? (
+          <PrimaryButton icon="qrcode-scan" loading={passBusy} onPress={() => void openStayPass()}>
+            {t('Show my QR pass', 'माझा QR पास दाखवा')}
+          </PrimaryButton>
+        ) : null}
         <View className="flex-row gap-3">
           <SecondaryButton
             className="flex-1"
