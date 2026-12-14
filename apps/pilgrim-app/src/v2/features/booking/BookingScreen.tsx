@@ -28,7 +28,7 @@ import { getPrepaidPaymentStatus, confirmRecoveredPayment } from '../../core/boo
 import { fetchLodge } from '../../core/catalog';
 import { useRemoteConfig } from '../../core/config';
 import { addDays, daysBetween, formatShortDate, startOfToday, toDateOnly } from '../../core/dates';
-import { openRazorpay } from '../../core/razorpay';
+import { PaymentDismissedError, openRazorpay } from '../../core/razorpay';
 import { useAvailability } from '../../core/useAvailability';
 import { seedCached, useCachedFetch } from '../../core/useCachedFetch';
 import { usePrepaidHold } from '../../core/usePrepaidHold';
@@ -106,6 +106,9 @@ export function BookingScreen({
   const [preparationAllowed, setPreparationAllowed] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [paymentReference, setPaymentReference] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Support tracking number of the payment in progress, known as soon as the hold is prepared.
+  const referenceRef = useRef<string | null>(null);
   const [roomTakenWhileBooking, setRoomTakenWhileBooking] = useState(false);
 
   const rooms = useMemo(() => data?.roomTypes ?? [], [data]);
@@ -152,6 +155,10 @@ export function BookingScreen({
     hold.cancelPayment();
     await hold.refresh().catch(() => undefined);
     setPreparationAllowed(true);
+  }, async () => {
+    // Razorpay confirms nothing was paid: free the saved order so the next Pay tap starts clean.
+    if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
+    hold.cancelPayment();
   });
   useEffect(() => {
     let active = true;
@@ -207,8 +214,10 @@ export function BookingScreen({
     submitLock.current = true;
     setSubmitting(true);
     activeOrder.current = previous.order.orderId;
+    referenceRef.current = previous.order.referenceNumber ?? referenceRef.current;
     resolution.clear();
     try {
+      await rememberPendingPayment(session.user.id, previous.order.orderId);
       const payment = await openRazorpay(previous.order, {
         description: `${previous.lodgeName}: ${previous.checkInDate} to ${previous.checkOutDate}`,
         name: previous.guestDetails.guestName,
@@ -216,18 +225,50 @@ export function BookingScreen({
         themeColor: colors.primary,
       });
       paymentTiming('checkout_callback_received', previous.order.orderId);
-      resolution.verifying(previous.order.orderId);
+      resolution.verifying(previous.order.orderId, referenceRef.current ?? undefined);
       const booking = await confirmRecoveredPayment({ ...previous.guestDetails, ...payment });
       complete(booking.id, 'ONLINE', booking);
       resolution.clear();
       void clearPendingPayment(session.user.id).catch(() => undefined);
     } catch (cause) {
-      if (isExplicitPaymentFailure(cause)) resolution.failed(previous.order.orderId);
-      else resolution.uncertain(previous.order.orderId);
+      if (cause instanceof PaymentDismissedError && (await settleDismissal(previous.order.orderId)))
+        return;
+      const reference = referenceRef.current ?? undefined;
+      if (isExplicitPaymentFailure(cause)) resolution.failed(previous.order.orderId, reference);
+      else resolution.uncertain(previous.order.orderId, reference);
     } finally {
       submitLock.current = false;
       setSubmitting(false);
     }
+  }
+
+  /**
+   * The guest closed the Razorpay sheet. Ask Razorpay (through the backend) what happened right
+   * away: if nothing was paid, go quietly back to checkout; if money is in flight, show pending.
+   */
+  async function settleDismissal(orderId: string): Promise<boolean> {
+    try {
+      const status = await getPrepaidPaymentStatus(orderId);
+      if (status.referenceNumber) referenceRef.current = status.referenceNumber;
+      if (status.status === 'CONFIRMED' && status.bookingId) {
+        hold.consume();
+        complete(status.bookingId, 'ONLINE', status.booking);
+        resolution.clear();
+        if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+        return true;
+      }
+      if (status.noPaymentMade) {
+        if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
+        hold.cancelPayment();
+        activeOrder.current = null;
+        resolution.clear();
+        setNotice('Payment cancelled. No money was taken. Tap Pay to try again.');
+        return true;
+      }
+    } catch {
+      /* Status unknown: fall through to the pending screen rather than guessing. */
+    }
+    return false;
   }
 
   async function submit() {
@@ -306,6 +347,7 @@ export function BookingScreen({
 
     setSubmitting(true);
     setFailure(null);
+    setNotice(null);
     setPaymentReference(null);
     setRoomTakenWhileBooking(false);
     let captured: string | null = null;
@@ -314,6 +356,7 @@ export function BookingScreen({
       if (method === 'ONLINE') {
         // Normally resolves instantly because the hold and order were prepared in the background.
         const prepared = await hold.ensureReady();
+        referenceRef.current = prepared.order.referenceNumber ?? null;
         await preparePrepaidIntent(prepared.lockCode, details);
         if (!session.user?.id) throw new Error('Please sign in again before payment.');
         await rememberPendingPayment(session.user.id, prepared.order.orderId);
@@ -329,7 +372,7 @@ export function BookingScreen({
         });
 
         paymentTiming('checkout_callback_received', prepared.order.orderId);
-        resolution.verifying(prepared.order.orderId);
+        resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
         captured = payment.paymentId;
         const booking = await confirmPrepaidBooking(prepared.lockCode, details, payment);
         hold.consume();
@@ -343,8 +386,11 @@ export function BookingScreen({
       }
     } catch (cause) {
       if (activeOrder.current) {
-        if (isExplicitPaymentFailure(cause)) resolution.failed(activeOrder.current);
-        else resolution.uncertain(activeOrder.current);
+        const orderId = activeOrder.current;
+        if (cause instanceof PaymentDismissedError && (await settleDismissal(orderId))) return;
+        const reference = referenceRef.current ?? undefined;
+        if (isExplicitPaymentFailure(cause)) resolution.failed(orderId, reference);
+        else resolution.uncertain(orderId, reference);
         return;
       }
       if (captured === null && typeof cause === 'object' && cause !== null && 'details' in cause) {
@@ -678,6 +724,15 @@ export function BookingScreen({
           <Text color="danger" variant="caption">
             {errors.terms}
           </Text>
+        ) : null}
+
+        {notice ? (
+          <View style={[styles.notice, { backgroundColor: colors.accentSoft }]}>
+            <Icon color="accent" name="info" size={18} />
+            <View style={styles.noticeText}>
+              <Text variant="label">{notice}</Text>
+            </View>
+          </View>
         ) : null}
 
         {failure ? (
