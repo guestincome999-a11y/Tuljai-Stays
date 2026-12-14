@@ -16,6 +16,8 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
     private readonly commission: CommissionPaymentService,
   ) {}
   public onModuleInit(): void {
+    // Every cycle reads the database even when idle, which counts toward Render bandwidth.
+    // Webhooks and the app's own status checks reconcile immediately, so 30s is plenty here.
     this.timer = setInterval(() => {
       if (this.running) return;
       this.running = true;
@@ -31,7 +33,7 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
         .finally(() => {
           this.running = false;
         });
-    }, 5_000);
+    }, 30_000);
   }
   public onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);
