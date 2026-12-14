@@ -35,9 +35,10 @@ export class BookingDeliveryService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   public onModuleInit(): void {
+    // Each idle cycle runs three database queries, which count toward Render bandwidth.
     this.timer = setInterval(() => {
       void this.drain();
-    }, 1_000);
+    }, 5_000);
     this.timer.unref();
     void this.drain();
   }
