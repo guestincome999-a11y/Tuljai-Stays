@@ -37,6 +37,7 @@ export interface PrepaidOrder {
   keyId: string;
   lockCode: string;
   orderId: string;
+  referenceNumber?: string;
 }
 
 export interface IdProofFile {
