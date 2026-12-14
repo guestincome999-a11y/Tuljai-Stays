@@ -27,10 +27,14 @@ import { RefundsService } from './refunds.service';
 
 const PAYMENT_RECONCILIATION_MAX_DELAY_MS = 5 * 60_000;
 const UNPAID_ORDER_EXPIRY_MS = 10 * 60_000;
+/** An intent whose guest details were never saved can never have opened checkout in the app. */
+const ABANDONED_UNPREPARED_MS = 24 * 60 * 60_000;
+const ABANDONED_SWEEP_EVERY_MS = 10 * 60_000;
 
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  private lastAbandonedSweepAt = 0;
   public constructor(
     private readonly bookingLocksService: BookingLocksService,
     private readonly bookingsService: BookingsService,
@@ -340,6 +344,16 @@ export class PaymentsService {
         retryCheckout: null,
       };
     }
+    // Razorpay says nothing was paid: the sheet was closed, or every attempt failed. The app
+    // uses this to return the pilgrim to checkout instead of an endless "pending" screen.
+    const noPaymentMade =
+      latest.status === 'PENDING' &&
+      !latest.bookingId &&
+      order !== null &&
+      order.status !== 'paid' &&
+      order.amount_paid === 0 &&
+      ((payments.length === 0 && order.status === 'created' && order.attempts === 0) ||
+        (payments.length > 0 && payments.every((payment) => payment.status === 'failed')));
     let retryCheckout = null;
     if (latest.status === 'PENDING' && latest.guestDetails && !latest.bookingId) {
       const lock = await this.prisma.bookingLock.findFirst({
@@ -395,6 +409,7 @@ export class PaymentsService {
       bookingId: latest.bookingId,
       recoveryRequired: latest.status === 'RECOVERY_REQUIRED',
       referenceNumber: latest.referenceNumber,
+      noPaymentMade,
       retryCheckout,
     };
   }
@@ -679,13 +694,33 @@ export class PaymentsService {
 
   public async reconcilePending(): Promise<boolean> {
     const now = new Date();
+    if (now.getTime() - this.lastAbandonedSweepAt >= ABANDONED_SWEEP_EVERY_MS) {
+      this.lastAbandonedSweepAt = now.getTime();
+      // Stop polling Razorpay forever for intents that never reached checkout. A late capture
+      // still reconciles through the webhook and lands in RECOVERY_REQUIRED for review.
+      await this.prisma.paymentIntent
+        .updateMany({
+          where: {
+            status: 'PENDING',
+            bookingId: null,
+            guestDetails: { equals: Prisma.DbNull },
+            createdAt: { lte: new Date(now.getTime() - ABANDONED_UNPREPARED_MS) },
+          },
+          data: { status: 'EXPIRED', lastError: 'ABANDONED_UNPREPARED_INTENT' },
+        })
+        .catch(() => this.logger.warn('Abandoned payment intent sweep failed'));
+    }
     const due = await this.prisma.paymentIntent.findMany({
       where: {
         status: 'PENDING',
         OR: [
           { nextCheckAt: { lte: now } },
           {
-            createdAt: { lte: new Date(now.getTime() - UNPAID_ORDER_EXPIRY_MS) },
+            // One prompt pass just after the unpaid-order expiry; later checks follow the backoff.
+            createdAt: {
+              lte: new Date(now.getTime() - UNPAID_ORDER_EXPIRY_MS),
+              gte: new Date(now.getTime() - UNPAID_ORDER_EXPIRY_MS - 5 * 60_000),
+            },
             nextCheckAt: { gt: now },
           },
         ],
@@ -756,12 +791,17 @@ export class PaymentsService {
         const resolved = await this.bookingsService.resolveLockForPrepay(lockCode, user, tx);
 
         if (resolved.providerOrderId && resolved.orderAmount !== null) {
+          const existingIntent = await tx.paymentIntent.findUnique({
+            where: { providerOrderId: resolved.providerOrderId },
+            select: { referenceNumber: true },
+          });
           return {
             lockCode,
             keyId: process.env.RAZORPAY_KEY_ID,
             orderId: resolved.providerOrderId,
             amount: Math.round(resolved.orderAmount * 100),
             currency: 'INR',
+            referenceNumber: existingIntent?.referenceNumber,
           };
         }
 
@@ -782,13 +822,14 @@ export class PaymentsService {
             expiresAt: this.bookingLocksService.prepaidOrderExpiry(),
           },
         });
-        await tx.paymentIntent.create({
+        const createdIntent = await tx.paymentIntent.create({
           data: {
             lockCode,
             pilgrimUserId: user.id,
             providerOrderId: order.orderId,
             amount: resolved.amount,
           },
+          select: { referenceNumber: true },
         });
 
         return {
@@ -797,6 +838,7 @@ export class PaymentsService {
           orderId: order.orderId,
           amount: order.amount,
           currency: order.currency,
+          referenceNumber: createdIntent.referenceNumber,
         };
       },
       { timeout: 25_000 },
