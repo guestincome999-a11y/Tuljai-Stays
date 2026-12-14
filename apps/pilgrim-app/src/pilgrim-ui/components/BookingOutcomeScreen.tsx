@@ -6,6 +6,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { paymentTiming } from '../../features/bookings/payment-outcome';
 import { AnimatedResultBadge } from '../components';
 
+const REFERENCE_MARK = '\n\nPayment reference: #';
+
 export function BookingOutcomeScreen({
   success,
   title,
@@ -27,6 +29,7 @@ export function BookingOutcomeScreen({
   onContinue: () => void;
   onBack?: () => void;
 }) {
+  const [bodyText, reference] = message.split(REFERENCE_MARK);
   useEffect(() => {
     if (success) paymentTiming('ui_confirmation_rendered', undefined, undefined, booking?.id);
   }, [success, booking?.id]);
@@ -98,8 +101,30 @@ export function BookingOutcomeScreen({
         >
           {booking?.status === 'CANCELLED'
             ? 'Your payment is recorded. Open the booking for its current cancellation and refund status.'
-            : message}
+            : bodyText}
         </Text>
+        {reference && !success ? (
+          <View
+            accessibilityLabel={`Payment reference ${reference}`}
+            style={{
+              borderRadius: 14,
+              borderColor: '#EDDFD1',
+              borderWidth: 1,
+              backgroundColor: '#FFFFFF',
+              paddingHorizontal: 18,
+              paddingVertical: 10,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ color: '#71665A', fontSize: 12 }}>Payment reference</Text>
+            <Text
+              selectable
+              style={{ color: '#641C32', fontSize: 22, fontWeight: '800', letterSpacing: 1 }}
+            >
+              #{reference}
+            </Text>
+          </View>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           disabled={busy}
