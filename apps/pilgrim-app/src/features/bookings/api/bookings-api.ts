@@ -1,10 +1,4 @@
-import type {
-  AvailabilityResponse,
-  Booking,
-  BookingGuestIdProofUpload,
-  BookingLock,
-  BookingLodgeContact,
-} from '@tuljai/types';
+import type { Booking, BookingGuestIdProofUpload, BookingLock, BookingLodgeContact, AvailabilityResponse } from '@tuljai/types';
 
 import { apiClient } from '../../../api/client';
 import {
@@ -77,6 +71,8 @@ export interface PrepaidOrder {
   orderId: string;
   amount: number;
   currency: string;
+  /** Tracking number for support, known as soon as the order exists. */
+  referenceNumber?: string;
 }
 
 export async function checkAvailability(input: BookingLockRequest): Promise<AvailabilityResponse> {
@@ -252,6 +248,8 @@ export interface PaymentRecoveryStatus {
   recoveryRequired: boolean;
   /** Tracking number (digits, shown as #110001) the pilgrim can quote to support. */
   referenceNumber?: string;
+  /** Razorpay shows nothing was paid (sheet closed, or every attempt failed). */
+  noPaymentMade?: boolean;
   retryCheckout: {
     lodgeName: string;
     checkInDate: string;
