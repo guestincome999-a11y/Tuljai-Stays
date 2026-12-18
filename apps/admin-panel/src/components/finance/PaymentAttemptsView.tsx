@@ -31,6 +31,7 @@ const STATUS_LABEL: Record<AdminPaymentAttemptStatus, string> = {
   FAILED: 'Failed',
   NEEDS_REVIEW: 'Needs review',
   PAID: 'Paid',
+  REFUNDED: 'Refunded',
   PENDING: 'Pending',
 };
 
@@ -40,6 +41,7 @@ const STATUS_TONE: Record<AdminPaymentAttemptStatus, FinTone> = {
   FAILED: 'red',
   NEEDS_REVIEW: 'purple',
   PAID: 'green',
+  REFUNDED: 'gray',
   PENDING: 'orange',
 };
 
@@ -49,6 +51,7 @@ const FILTERS: Array<AdminPaymentAttemptStatus | 'ALL'> = [
   'PENDING',
   'BANK_PENDING',
   'NEEDS_REVIEW',
+  'REFUNDED',
   'FAILED',
   'EXPIRED',
 ];

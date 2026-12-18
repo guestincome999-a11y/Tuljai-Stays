@@ -18,11 +18,10 @@ import type {
 } from '@tuljai/types';
 
 import { AuditLogService } from '../../shared/audit/audit-log.service';
-import { BookingsService } from '../bookings/bookings.service';
-import type { CreateBookingDto } from '../bookings/dto/booking.dto';
+import { lockInventory } from '../bookings/inventory-lock';
 import { PrismaService } from '../prisma/prisma.service';
 
-import { recordUncapturedPaymentOutcome } from './payment-collection-status';
+import { PaymentsService } from './payments.service';
 import { RazorpayProvider } from './providers/razorpay.provider';
 
 export const ATTEMPT_STATUSES: AdminPaymentAttemptStatus[] = [
@@ -32,11 +31,11 @@ export const ATTEMPT_STATUSES: AdminPaymentAttemptStatus[] = [
   'FAILED',
   'EXPIRED',
   'NEEDS_REVIEW',
+  'REFUNDED',
 ];
 
 /** Default time an attempt may stay "pending from bank" before it is flagged overdue. */
 export const BANK_PENDING_DEFAULT_HOURS = 72;
-const REVIVED_HOLD_MS = 3 * 60_000;
 const AUDIT_ENTITY = 'payment_attempt';
 
 /** One projection shared by rows, filters, pagination and totals. */
@@ -142,21 +141,14 @@ function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function toE164(value: string | null): string | null {
-  const digits = (value ?? '').replace(/[\s-]/g, '');
-  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
-  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
-  return null;
-}
-
 @Injectable()
 export class PaymentAttemptsAdminService {
   private readonly logger = new Logger(PaymentAttemptsAdminService.name);
 
   public constructor(
     private readonly prisma: PrismaService,
-    private readonly bookingsService: BookingsService,
     private readonly razorpayProvider: RazorpayProvider,
+    private readonly payments: PaymentsService,
     private readonly auditLogService: AuditLogService,
   ) {}
 
@@ -196,7 +188,9 @@ export class PaymentAttemptsAdminService {
       this.prisma.$queryRaw<Array<{ total: number }>>(Prisma.sql`
         SELECT COUNT(*)::int AS total ${FROM_SQL} ${whereFiltered}
       `),
-      this.prisma.$queryRaw<Array<{ amount: string; count: number; status: AdminPaymentAttemptStatus }>>(
+      this.prisma.$queryRaw<
+        Array<{ amount: string; count: number; status: AdminPaymentAttemptStatus }>
+      >(
         Prisma.sql`
         SELECT ${ATTEMPT_STATUS_SQL} AS status, COUNT(*)::int AS count,
           COALESCE(SUM(pi.amount), 0)::text AS amount
@@ -244,10 +238,12 @@ export class PaymentAttemptsAdminService {
       : null;
     return {
       ...toRow(row),
-      canKeepPending: row.status === 'PENDING' || row.status === 'EXPIRED' || row.status === 'BANK_PENDING',
-      canMarkFailed: row.status === 'PENDING' || row.status === 'BANK_PENDING' || row.status === 'EXPIRED',
+      canKeepPending:
+        row.status === 'PENDING' || row.status === 'EXPIRED' || row.status === 'BANK_PENDING',
+      canMarkFailed:
+        row.status === 'PENDING' || row.status === 'BANK_PENDING' || row.status === 'EXPIRED',
       // Older booking-first payments are resolved from their booking, not from here.
-      canMarkPaid: row.status !== 'PAID' && !row.bookingId,
+      canMarkPaid: !['PAID', 'REFUNDED'].includes(row.status) && !row.bookingId,
       gatewayPayments,
       guest,
       history,
@@ -265,117 +261,23 @@ export class PaymentAttemptsAdminService {
     admin: AuthenticatedUser,
     input: { notes?: string; reference: string },
   ): Promise<AdminPaymentAttemptActionResult> {
-    const reference = input.reference.trim();
     const intent = await this.prisma.paymentIntent.findUnique({ where: { id } });
     if (!intent) throw new NotFoundException('Payment attempt not found');
-    if (intent.status === 'CONFIRMED') throw new ConflictException('This payment is already marked paid');
-    if (intent.bookingId) {
-      throw new BadRequestException(
-        'This is an older booking-first payment. Resolve it from the booking page instead.',
+    await this.payments.reconcileOrder(intent.providerOrderId);
+    const latest = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id } });
+    if (latest.status !== 'CONFIRMED')
+      throw new ConflictException(
+        'Razorpay has not confirmed a captured payment and allocated booking. Manual references cannot confirm a payment.',
       );
-    }
-    const duplicate = await this.prisma.paymentIntent.findFirst({
-      where: { id: { not: id }, resolutionReference: reference },
-      select: { id: true },
-    });
-    if (duplicate) {
-      throw new ConflictException('This reference is already recorded against another attempt');
-    }
-
-    const resolved = {
-      bankPendingUntil: null,
-      resolution: 'MANUAL_PAID',
-      resolutionReason: input.notes?.trim() || null,
-      resolutionReference: reference,
-      resolvedAt: new Date(),
-      resolvedByUserId: admin.id,
-    } as const;
-    const lock = await this.prisma.bookingLock.findUnique({ where: { lockCode: intent.lockCode } });
-
-    let failure: string | null = null;
-    let usedAccountDetails = false;
-    let guestDto: CreateBookingDto | null = null;
-    if (!lock || lock.providerOrderId !== intent.providerOrderId) {
-      failure = 'The room hold for this attempt no longer exists, so no booking could be created.';
-    } else if (intent.guestDetails) {
-      guestDto = intent.guestDetails as unknown as CreateBookingDto;
-    } else {
-      // The pilgrim never reached the Pay tap, so no checkout details were saved. Fall back to
-      // the pilgrim's account details and their latest uploaded ID proof.
-      const fallback = await this.guestFromAccount(intent.pilgrimUserId, intent.lockCode);
-      if (typeof fallback === 'string') failure = fallback;
-      else {
-        guestDto = fallback;
-        usedAccountDetails = true;
-      }
-    }
-
-    if (!failure && lock && guestDto) {
-      const snapshot = { expiresAt: lock.expiresAt, status: lock.status };
-      let revived = false;
-      try {
-        if (lock.status !== 'CONSUMED') {
-          const revive = await this.prisma.bookingLock.updateMany({
-            data: { expiresAt: new Date(Date.now() + REVIVED_HOLD_MS), status: 'ACTIVE' },
-            where: { id: lock.id, status: { in: ['ACTIVE', 'EXPIRED', 'RELEASED'] } },
-          });
-          revived = revive.count === 1;
-        }
-        await this.bookingsService.createPrepaidBooking(
-          guestDto,
-          { id: intent.pilgrimUserId, isActive: true, phoneNumber: null, roles: ['PILGRIM'] },
-          {
-            amount: Math.round(Number(intent.amount) * 100),
-            currency: 'INR',
-            providerOrderId: intent.providerOrderId,
-            providerPaymentId: `manual:${reference}`,
-          },
-        );
-      } catch (error) {
-        if (revived) {
-          await this.prisma.bookingLock
-            .updateMany({ data: snapshot, where: { id: lock.id, status: 'ACTIVE' } })
-            .catch(() => undefined);
-        }
-        if (!(error instanceof BadRequestException || error instanceof ConflictException)) throw error;
-        failure =
-          error.message === 'ROOM_UNAVAILABLE_AFTER_PAYMENT'
-            ? 'The room is no longer available for these dates.'
-            : error.message;
-      }
-    }
-
-    if (failure) {
-      await this.prisma.paymentIntent.update({
-        data: { ...resolved, lastError: 'MANUAL_PAID_BOOKING_NOT_CREATED', status: 'RECOVERY_REQUIRED' },
-        where: { id },
-      });
-    } else {
-      await this.prisma.paymentIntent.update({
-        data: { ...resolved, lastError: null, status: 'CONFIRMED' },
-        where: { id },
-      });
-      await this.prisma.$executeRaw`UPDATE payment_collections
-        SET notes = ${`Marked paid manually by admin. Bank reference / UTR: ${reference}`},
-            updated_at = CURRENT_TIMESTAMP
-        WHERE provider_order_id = ${intent.providerOrderId} AND method = 'ONLINE'`;
-    }
     await this.audit(admin, id, 'PAYMENT_ATTEMPT_MARKED_PAID', {
-      bookingCreated: !failure,
-      failure,
-      from: intent.status,
-      usedAccountDetails,
-      notes: input.notes?.trim() || null,
-      reference,
+      gatewayVerified: true,
+      reference: input.reference.trim(),
+      notes: input.notes ?? null,
     });
     return {
       attempt: await this.detail(id),
-      bookingCreated: !failure,
-      message: failure
-        ? `Payment recorded, but the booking was not created: ${failure} Refund the pilgrim or rebook them manually.`
-        : usedAccountDetails
-          ? "Marked as paid and the booking has been confirmed. No checkout details were saved, so it uses the pilgrim's account name and phone and their latest ID proof."
-          : 'Marked as paid and the booking has been confirmed.',
+      bookingCreated: true,
+      message: 'Gateway capture verified and booking confirmed.',
     };
   }
 
@@ -388,39 +290,31 @@ export class PaymentAttemptsAdminService {
     const reason = input.reason.trim();
     const intent = await this.prisma.paymentIntent.findUnique({ where: { id } });
     if (!intent) throw new NotFoundException('Payment attempt not found');
-    if (intent.status === 'CONFIRMED') throw new ConflictException('A paid attempt cannot be marked failed');
-    if (intent.status === 'RECOVERY_REQUIRED') {
-      throw new BadRequestException(
-        'Money was captured for this attempt. Refund it from Refunds, or mark it paid.',
-      );
-    }
-    if (intent.status === 'FAILED') throw new ConflictException('This attempt is already marked failed');
+    if (intent.status === 'CONFIRMED')
+      throw new ConflictException('A paid attempt cannot be marked failed');
+    if (intent.status === 'FAILED')
+      throw new ConflictException('This attempt is already marked failed');
 
-    await this.prisma.paymentIntent.update({
-      data: {
-        bankPendingUntil: null,
-        lastError: 'ADMIN_MARKED_FAILED',
-        resolution: 'MANUAL_FAILED',
-        resolutionReason: reason,
-        resolvedAt: new Date(),
-        resolvedByUserId: admin.id,
-        status: 'FAILED',
-      },
-      where: { id },
+    await this.payments.reconcileOrder(intent.providerOrderId);
+    const latest = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id } });
+    if (latest.status !== 'FAILED' || latest.lastError !== 'GATEWAY_VERIFIED_UNPAID')
+      throw new ConflictException(
+        'Razorpay has not confirmed all attempts failed. Do not release this payment.',
+      );
+    await this.audit(admin, id, 'PAYMENT_ATTEMPT_MARKED_FAILED', {
+      from: intent.status,
+      reason,
+      gatewayVerified: true,
     });
-    // Plain sequential writes: the decision is recorded first, and a held room expires by itself.
-    await this.releaseHold(intent.lockCode);
-    if (intent.bookingId) {
-      await recordUncapturedPaymentOutcome(this.prisma, intent.providerOrderId, 'FAILED');
-    }
-    await this.audit(admin, id, 'PAYMENT_ATTEMPT_MARKED_FAILED', { from: intent.status, reason });
-    return { attempt: await this.detail(id), message: 'Marked as failed. The pilgrim can book again.' };
+    return {
+      attempt: await this.detail(id),
+      message: 'Gateway failure verified. The pilgrim can safely try again.',
+    };
   }
 
   /**
    * The bank has not confirmed yet. The attempt stays pending for a defined window and is
-   * flagged overdue afterwards. The room hold is released so the pilgrim is free to start
-   * a new payment and booking meanwhile; a late bank success is picked up by the reconciler.
+   * flagged overdue afterwards. The room hold remains protected until gateway verification resolves the payment.
    */
   public async keepPending(
     id: string,
@@ -430,24 +324,41 @@ export class PaymentAttemptsAdminService {
     const intent = await this.prisma.paymentIntent.findUnique({ where: { id } });
     if (!intent) throw new NotFoundException('Payment attempt not found');
     if (intent.status !== 'PENDING' && intent.status !== 'EXPIRED') {
-      throw new BadRequestException('Only pending or expired attempts can be kept pending from the bank');
+      throw new BadRequestException(
+        'Only pending or expired attempts can be kept pending from the bank',
+      );
     }
     const hours = input.hours ?? BANK_PENDING_DEFAULT_HOURS;
     const until = new Date(Date.now() + hours * 3_600_000);
-    await this.prisma.paymentIntent.update({
-      data: {
-        bankPendingUntil: until,
-        lastError: null,
-        nextCheckAt: new Date(),
-        resolution: 'BANK_PENDING',
-        resolutionReason: input.note?.trim() || null,
-        resolvedAt: new Date(),
-        resolvedByUserId: admin.id,
-        status: 'PENDING',
-      },
-      where: { id },
+    await this.prisma.$transaction(async (tx) => {
+      const lock = await tx.bookingLock.findUnique({ where: { lockCode: intent.lockCode } });
+      if (lock) await lockInventory(tx, lock.roomTypeId);
+      const updated = await tx.paymentIntent.updateMany({
+        data: {
+          bankPendingUntil: until,
+          lastError: null,
+          nextCheckAt: new Date(),
+          resolution: 'BANK_PENDING',
+          resolutionReason: input.note?.trim() || null,
+          resolvedAt: new Date(),
+          resolvedByUserId: admin.id,
+          status: 'PENDING',
+        },
+        where: {
+          id,
+          status: { in: ['PENDING', 'EXPIRED'] },
+          OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+        },
+      });
+      if (!updated.count)
+        throw new ConflictException(
+          'Payment changed or verification is running. Refresh its status.',
+        );
+      await tx.bookingLock.updateMany({
+        where: { lockCode: intent.lockCode, status: { not: 'CONSUMED' } },
+        data: { status: 'ACTIVE', paymentProtected: true },
+      });
     });
-    await this.releaseHold(intent.lockCode);
     await this.audit(admin, id, 'PAYMENT_ATTEMPT_KEPT_PENDING', {
       from: intent.status,
       hours,
@@ -456,57 +367,13 @@ export class PaymentAttemptsAdminService {
     });
     return {
       attempt: await this.detail(id),
-      message: `Kept pending from the bank for ${hours} hours. The pilgrim can book again meanwhile.`,
+      message: `Kept pending from the bank for ${hours} hours. Payment remains protected while Razorpay verification continues.`,
     };
   }
 
-  /** Guest details from the pilgrim's account when checkout details were never saved. */
-  private async guestFromAccount(userId: string, lockCode: string): Promise<CreateBookingDto | string> {
-    const [user, proof] = await Promise.all([
-      this.prisma.user.findUnique({
-        select: { displayName: true, phoneNumber: true },
-        where: { id: userId },
-      }),
-      this.prisma.guestIdProofUpload.findFirst({
-        orderBy: { createdAt: 'desc' },
-        select: { mimeType: true, originalName: true, sizeBytes: true, storagePath: true },
-        where: { deletedAt: null, userId },
-      }),
-    ]);
-    const name = user?.displayName?.trim();
-    const phone = toE164(user?.phoneNumber ?? null);
-    if (!name || !phone) {
-      return "No checkout details were saved and the pilgrim's account has no name or phone number to use, so no booking could be created.";
-    }
-    if (!proof) {
-      return 'No checkout details or ID proof were saved for this pilgrim, so no booking could be created.';
-    }
-    return {
-      checkoutDateFlexible: false,
-      guestIdProofMimeType: proof.mimeType,
-      guestIdProofOriginalName: proof.originalName,
-      guestIdProofSizeBytes: proof.sizeBytes,
-      guestIdProofStoragePath: proof.storagePath,
-      guestName: name.slice(0, 120),
-      guestPhone: phone,
-      lockCode,
-      numberOfAdults: 1,
-      numberOfChildren: 0,
-      paymentMethod: 'ONLINE',
-    };
-  }
-
-  /** Frees the room hold so the pilgrim can book again. A failure here is harmless: holds expire. */
-  private async releaseHold(lockCode: string): Promise<void> {
-    await this.prisma.bookingLock
-      .updateMany({
-        data: { expiresAt: new Date(), status: 'RELEASED' },
-        where: { lockCode, status: 'ACTIVE' },
-      })
-      .catch(() => this.logger.warn('Could not release a room hold after a payment decision'));
-  }
-
-  private async readGatewayPayments(orderId: string): Promise<AdminPaymentAttemptDetail['gatewayPayments']> {
+  private async readGatewayPayments(
+    orderId: string,
+  ): Promise<AdminPaymentAttemptDetail['gatewayPayments']> {
     try {
       const payments = await this.razorpayProvider.getOrderPayments(orderId);
       return payments.map((payment) => ({
@@ -527,7 +394,9 @@ export class PaymentAttemptsAdminService {
       take: 30,
       where: { entityId: id, entityType: AUDIT_ENTITY },
     });
-    const actorIds = [...new Set(logs.map((log) => log.actorUserId).filter((v): v is string => !!v))];
+    const actorIds = [
+      ...new Set(logs.map((log) => log.actorUserId).filter((v): v is string => !!v)),
+    ];
     const actors = actorIds.length
       ? await this.prisma.user.findMany({
           select: { displayName: true, id: true },

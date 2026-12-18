@@ -40,7 +40,41 @@ export class BookingLocksService {
         const scope = `checkout:${user.id}:${checkoutAttemptKey}`;
         await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${scope}, 0))`;
       }
+      const paymentScope = `payment:${user.id}`;
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${paymentScope}, 0))`;
       await lockInventory(tx, dto.roomTypeId);
+      const legacyUnresolved = await tx.$queryRaw<Array<{ order_id: string }>>`
+        SELECT i.provider_order_id AS order_id FROM payment_intents i JOIN bookings b ON b.id=i.booking_id
+        WHERE i.pilgrim_user_id=${user.id}::uuid AND i.status IN ('PENDING','RECOVERY_REQUIRED')
+          AND b.lodge_id=${dto.lodgeId}::uuid AND b.room_type_id=${dto.roomTypeId}::uuid
+          AND b.check_in_date=${checkInDate} AND b.check_out_date=${checkOutDate}
+        LIMIT 1`;
+      if (legacyUnresolved.length)
+        throw new ConflictException({
+          message: 'Your previous payment is still being verified. Do not pay again.',
+          orderId: legacyUnresolved[0]!.order_id,
+          newCheckoutAllowed: false,
+        });
+      const unresolved = await tx.bookingLock.findFirst({
+        where: {
+          pilgrimUserId: user.id,
+          lodgeId: dto.lodgeId,
+          roomTypeId: dto.roomTypeId,
+          checkInDate,
+          checkOutDate,
+          paymentProtected: true,
+          status: 'ACTIVE',
+        },
+      });
+      if (
+        unresolved &&
+        (!checkoutAttemptKey || unresolved.checkoutAttemptKey !== checkoutAttemptKey)
+      )
+        throw new ConflictException({
+          message: 'Your payment is still being verified. Please do not make another payment.',
+          orderId: unresolved.providerOrderId,
+          newCheckoutAllowed: false,
+        });
       const lodge = await tx.lodge.findFirst({
         where: {
           id: dto.lodgeId,
@@ -160,7 +194,7 @@ export class BookingLocksService {
   public async releaseLock(lockCode: string, user: AuthenticatedUser): Promise<boolean> {
     const result = await this.prisma.bookingLock.updateMany({
       data: { expiresAt: new Date(), status: 'RELEASED' },
-      where: { lockCode, pilgrimUserId: user.id, status: 'ACTIVE' },
+      where: { lockCode, pilgrimUserId: user.id, status: 'ACTIVE', paymentProtected: false },
     });
     return result.count > 0;
   }
@@ -170,6 +204,7 @@ export class BookingLocksService {
       data: { status: 'EXPIRED' },
       where: {
         expiresAt: { lte: new Date() },
+        paymentProtected: false,
         status: 'ACTIVE',
       },
     });

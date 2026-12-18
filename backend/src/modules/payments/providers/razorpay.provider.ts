@@ -38,6 +38,7 @@ interface RazorpayPaymentResponse {
   currency: string;
   method?: string;
   amount_refunded?: number;
+  error_reason?: string | null;
 }
 
 export interface RazorpayRefund {

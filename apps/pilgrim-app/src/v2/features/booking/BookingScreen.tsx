@@ -10,7 +10,7 @@ import {
   paymentTiming,
 } from '../../../features/bookings/payment-outcome';
 import {
-  readPendingPayment,
+  restorePendingPayment,
   rememberPendingPayment,
   clearPendingPayment,
 } from '../../../features/bookings/payment-recovery-store';
@@ -98,6 +98,7 @@ export function BookingScreen({
     booking?: Booking | null;
   } | null>(null);
   const complete = (id: string, method: PaymentMethod, booking?: Booking | null) => {
+    activeOrder.current = null;
     if (booking) seedCached(`booking:${id}`, booking);
     setOutcome({ id, method, booking });
   };
@@ -145,26 +146,32 @@ export function BookingScreen({
   const maxAdults = Math.max(room?.capacityAdults ?? 1, 1);
   const maxChildren = Math.max(room?.capacityChildren ?? 0, 0);
 
-  const resolution = usePaymentResolution(getPrepaidPaymentStatus, (id, booking) => {
-    hold.consume();
-    complete(id, 'ONLINE', booking);
-    if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
-  }, async () => {
-    if (session.user?.id) await clearPendingPayment(session.user.id);
-    activeOrder.current = null;
-    hold.cancelPayment();
-    await hold.refresh().catch(() => undefined);
-    setPreparationAllowed(true);
-  }, async () => {
-    // Razorpay confirms nothing was paid: free the saved order so the next Pay tap starts clean.
-    if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
-    hold.cancelPayment();
-  });
+  const resolution = usePaymentResolution(
+    getPrepaidPaymentStatus,
+    (id, booking) => {
+      hold.consume();
+      activeOrder.current = null;
+      complete(id, 'ONLINE', booking);
+      if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+    },
+    async (orderId) => {
+      if (session.user?.id) await clearPendingPayment(session.user.id, orderId);
+      activeOrder.current = null;
+      hold.cancelPayment();
+      await hold.refresh().catch(() => undefined);
+      setPreparationAllowed(true);
+    },
+    async () => {
+      // Razorpay confirms nothing was paid: free the saved order so the next Pay tap starts clean.
+      if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
+      hold.cancelPayment();
+    },
+  );
   useEffect(() => {
     let active = true;
     setPreparationAllowed(false);
     if (session.user?.id)
-      void readPendingPayment(session.user.id)
+      void restorePendingPayment(session.user.id)
         .then((orderId) => {
           if (!active) return;
           if (orderId) {
@@ -257,7 +264,7 @@ export function BookingScreen({
         if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
         return true;
       }
-      if (status.noPaymentMade) {
+      if (status.newCheckoutAllowed) {
         if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
         hold.cancelPayment();
         activeOrder.current = null;
@@ -285,7 +292,7 @@ export function BookingScreen({
     if (session.user?.id) {
       setSubmitting(true);
       try {
-        const pending = await readPendingPayment(session.user.id);
+        const pending = await restorePendingPayment(session.user.id);
         if (pending) {
           activeOrder.current = pending;
           const status = await getPrepaidPaymentStatus(pending);
@@ -429,9 +436,9 @@ export function BookingScreen({
               ? 'Payment failed'
               : resolution.state?.phase === 'EXPIRED'
                 ? 'Payment order expired'
-              : resolution.state
-                ? 'Payment verification pending'
-                : 'Booking needs attention'
+                : resolution.state
+                  ? 'Payment verification pending'
+                  : 'Booking needs attention'
         }
         message={
           outcome

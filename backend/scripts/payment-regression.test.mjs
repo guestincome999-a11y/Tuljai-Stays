@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import { fileURLToPath, URL } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -569,6 +570,8 @@ test('signed webhook schedules captured payment recovery without an app callback
     amount: new Prisma.Decimal(100),
     currency: 'INR',
     status: 'PENDING',
+    createdAt: new Date(),
+    leaseUntil: null,
     guestDetails: { lockCode: 'lock', guestName: 'Test Guest' },
     attempts: 0,
     nextCheckAt: new Date(Date.now() + 3_600_000),
@@ -577,11 +580,14 @@ test('signed webhook schedules captured payment recovery without an app callback
   const paymentIntent = {
     findUnique: async () => intent,
     findMany: async ({ where }) =>
-      intent.status === where.status && intent.nextCheckAt <= where.nextCheckAt.lte
+      (!where.status?.in || where.status.in.includes(intent.status)) &&
+      intent.nextCheckAt <= where.nextCheckAt.lte
         ? [{ ...intent }]
         : [],
     updateMany: async ({ where, data }) => {
-      if (where.status && intent.status !== where.status) return { count: 0 };
+      if (typeof where.status === 'string' && intent.status !== where.status) return { count: 0 };
+      if (where.status?.notIn?.includes(intent.status)) return { count: 0 };
+      if (where.leaseToken && where.leaseToken !== intent.leaseToken) return { count: 0 };
       if (where.nextCheckAt && intent.nextCheckAt !== where.nextCheckAt) return { count: 0 };
       Object.assign(intent, data, {
         attempts: data.attempts?.increment
@@ -593,6 +599,7 @@ test('signed webhook schedules captured payment recovery without an app callback
   };
   const prisma = {
     paymentIntent,
+    paymentWebhookEvent: { findMany: async () => [], update: async () => ({}) },
     $transaction: async (fn) =>
       fn({
         $executeRaw: async () => 0,
@@ -601,6 +608,14 @@ test('signed webhook schedules captured payment recovery without an app callback
       }),
   };
   const provider = new RazorpayProvider();
+  provider.getOrder = async () => ({
+    id: 'order_test',
+    amount: 10000,
+    currency: 'INR',
+    status: 'paid',
+    amount_paid: 10000,
+    attempts: 1,
+  });
   provider.getOrderPayments = async () => [
     {
       id: 'pay_test',
@@ -642,7 +657,8 @@ test('signed webhook schedules captured payment recovery without an app callback
     received: true,
   });
   assert.equal(inbox.size, 1);
-  assert.ok(intent.nextCheckAt <= new Date());
+  assert.ok(intent.nextCheckAt.getTime() <= Date.now() + 61_000);
+  await new Promise((resolve) => setImmediate(resolve));
   await service.reconcilePending();
   assert.equal(intent.status, 'CONFIRMED');
   await service.reconcilePending();
@@ -656,14 +672,28 @@ test('authoritative gateway amount mismatch requires recovery, without a booking
     amount: new Prisma.Decimal(100),
     currency: 'INR',
     status: 'PENDING',
+    createdAt: new Date(),
+    nextCheckAt: new Date(),
+    leaseUntil: null,
   };
   const prisma = {
     paymentIntent: {
       findUnique: async () => intent,
-      updateMany: async ({ data }) => Object.assign(intent, data),
+      updateMany: async ({ data }) => {
+        Object.assign(intent, data);
+        return { count: 1 };
+      },
     },
   };
   const provider = {
+    getOrder: async () => ({
+      id: 'order_test',
+      amount: 10000,
+      currency: 'INR',
+      status: 'paid',
+      amount_paid: 10000,
+      attempts: 1,
+    }),
     getOrderPayments: async () => [
       {
         id: 'pay_test',

@@ -22,7 +22,7 @@ import { newCheckoutAttemptKey } from '../../features/bookings/checkout-attempt'
 import { guestCapacityError } from '../../features/bookings/guest-capacity';
 import { isExplicitPaymentFailure, paymentTiming } from '../../features/bookings/payment-outcome';
 import {
-  readPendingPayment,
+  restorePendingPayment,
   rememberPendingPayment,
   clearPendingPayment,
 } from '../../features/bookings/payment-recovery-store';
@@ -126,25 +126,30 @@ export function PilgrimCheckoutScreen() {
   const activeOrder = useRef<string | null>(null);
   const [preparationAllowed, setPreparationAllowed] = useState(false);
   const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
-  const resolution = usePaymentResolution(getPaymentStatus, (id, booking) => {
-    setCompletedBookingId(id);
-    setConfirmedBooking(booking ?? null);
-    setPaymentMethod('ONLINE');
-    prepaidRef.current = null;
-    if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
-  }, async () => {
-    if (auth.user?.id) await clearPendingPayment(auth.user.id);
-    activeOrder.current = null;
-    prepaidRef.current = null;
-    prepaidAttemptRef.current = null;
-    paymentStartedRef.current = false;
-    setPreparationAllowed(true);
-  });
+  const resolution = usePaymentResolution(
+    getPaymentStatus,
+    (id, booking) => {
+      setCompletedBookingId(id);
+      setConfirmedBooking(booking ?? null);
+      setPaymentMethod('ONLINE');
+      prepaidRef.current = null;
+      activeOrder.current = null;
+      if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
+    },
+    async (orderId) => {
+      if (auth.user?.id) await clearPendingPayment(auth.user.id, orderId);
+      activeOrder.current = null;
+      prepaidRef.current = null;
+      prepaidAttemptRef.current = null;
+      paymentStartedRef.current = false;
+      setPreparationAllowed(true);
+    },
+  );
   useEffect(() => {
     let active = true;
     setPreparationAllowed(false);
     if (auth.user?.id)
-      void readPendingPayment(auth.user.id)
+      void restorePendingPayment(auth.user.id)
         .then((orderId) => {
           if (!active) return;
           if (orderId) {
@@ -474,6 +479,7 @@ export function PilgrimCheckoutScreen() {
         signature: result.razorpay_signature,
       });
       setPaymentMethod('ONLINE');
+      activeOrder.current = null;
       setCompletedBookingId(booking.id);
       setConfirmedBooking(booking);
       resolution.clear();
@@ -508,12 +514,13 @@ export function PilgrimCheckoutScreen() {
     if (auth.user?.id) {
       setSubmitting(true);
       try {
-        const pendingOrder = await readPendingPayment(auth.user.id);
+        const pendingOrder = await restorePendingPayment(auth.user.id);
         if (pendingOrder) {
           activeOrder.current = pendingOrder;
           const status = await getPaymentStatus(pendingOrder);
           if (status.status === 'CONFIRMED' && status.bookingId) {
             setPaymentMethod('ONLINE');
+            activeOrder.current = null;
             setCompletedBookingId(status.bookingId);
             setConfirmedBooking(status.booking ?? null);
             resolution.clear();
@@ -683,6 +690,7 @@ export function PilgrimCheckoutScreen() {
         bookingId = booking.id;
       }
 
+      activeOrder.current = null;
       setCompletedBookingId(bookingId);
       resolution.clear();
     } catch (error) {
@@ -730,9 +738,9 @@ export function PilgrimCheckoutScreen() {
               ? 'Payment failed'
               : resolution.state?.phase === 'EXPIRED'
                 ? 'Payment order expired'
-              : resolution.state
-                ? 'Payment verification pending'
-                : 'Booking needs attention'
+                : resolution.state
+                  ? 'Payment verification pending'
+                  : 'Booking needs attention'
         }
         message={
           completedBookingId

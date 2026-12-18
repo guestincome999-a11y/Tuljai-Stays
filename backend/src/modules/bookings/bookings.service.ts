@@ -371,10 +371,10 @@ export class BookingsService {
       include: this.bookingInclude,
     });
     if (prior) return this.toBooking(prior);
-    if (lock.status !== 'ACTIVE' || lock.expiresAt <= new Date()) {
-      throw new BadRequestException('Booking lock is invalid or expired');
-    }
 
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    if (lock.status !== 'ACTIVE' && lock.checkOutDate.toISOString().slice(0, 10) <= today)
+      throw new ConflictException('RESERVATION_DATES_PASSED');
     if (
       payment.currency !== 'INR' ||
       payment.amount !== Math.round(lock.orderAmount.toNumber() * 100)
@@ -404,40 +404,65 @@ export class BookingsService {
 
     const transactionStarted = performance.now();
     let createdNow = false;
-    const booking = await this.prisma.$transaction(async (tx) => {
-      await lockInventory(tx, lock.roomTypeId);
-      const prior = await tx.booking.findUnique({
-        where: { sourceLockId: lock.id },
-        include: this.bookingInclude,
-      });
-      if (prior) return prior;
-      const currentType = await tx.roomType.findUniqueOrThrow({
-        where: { id: lock.roomTypeId },
-        include: { lodge: true },
-      });
-      if (
-        !currentType.isActive ||
-        currentType.deletedAt ||
-        !currentType.lodge.isActive ||
-        currentType.lodge.deletedAt ||
-        currentType.lodge.status !== 'VERIFIED' ||
-        currentType.lodge.verificationStatus !== 'VERIFIED' ||
-        dto.numberOfAdults > currentType.capacityAdults ||
-        dto.numberOfChildren > currentType.capacityChildren
-      ) {
-        throw new ConflictException('ROOM_UNAVAILABLE_AFTER_PAYMENT');
-      }
-      const claimed = await tx.bookingLock.updateMany({
-        where: { id: lock.id, status: 'ACTIVE', expiresAt: { gt: new Date() } },
-        data: { status: 'CONSUMED' },
-      });
-      if (claimed.count !== 1) throw new ConflictException('Booking hold is no longer active');
+    const booking = await this.prisma.$transaction(
+      async (tx) => {
+        await lockInventory(tx, lock.roomTypeId);
+        const prior = await tx.booking.findUnique({
+          where: { sourceLockId: lock.id },
+          include: this.bookingInclude,
+        });
+        if (prior) return prior;
+        const currentType = await tx.roomType.findUniqueOrThrow({
+          where: { id: lock.roomTypeId },
+          include: { lodge: true },
+        });
+        if (
+          !currentType.isActive ||
+          currentType.deletedAt ||
+          !currentType.lodge.isActive ||
+          currentType.lodge.deletedAt ||
+          currentType.lodge.status !== 'VERIFIED' ||
+          currentType.lodge.verificationStatus !== 'VERIFIED' ||
+          dto.numberOfAdults > currentType.capacityAdults ||
+          dto.numberOfChildren > currentType.capacityChildren
+        ) {
+          throw new ConflictException('ROOM_UNAVAILABLE_AFTER_PAYMENT');
+        }
+        const alreadyPaid = await tx.booking.findFirst({
+          where: {
+            pilgrimUserId: user.id,
+            lodgeId: lock.lodgeId,
+            roomTypeId: lock.roomTypeId,
+            checkInDate: lock.checkInDate,
+            checkOutDate: lock.checkOutDate,
+            sourceLockId: { not: lock.id },
+            status: { in: ['ACCEPTED', 'QR_GENERATED', 'CHECKED_IN'] },
+            paymentStatus: 'FULLY_PAID',
+            createdAt: { gte: lock.createdAt },
+          },
+        });
+        if (alreadyPaid) throw new ConflictException('PAYMENT_OBLIGATION_ALREADY_CONFIRMED');
+        if (lock.status !== 'ACTIVE' || (lock.expiresAt <= new Date() && !lock.paymentProtected)) {
+          const capacity = await this.availabilityService.getAvailability(
+            lock.lodgeId,
+            lock.roomTypeId,
+            lock.checkInDate.toISOString().slice(0, 10),
+            lock.checkOutDate.toISOString().slice(0, 10),
+            { db: tx, excludeLockId: lock.id },
+          );
+          if (!capacity.available) throw new ConflictException('ROOM_UNAVAILABLE_AFTER_PAYMENT');
+        }
+        const claimed = await tx.bookingLock.updateMany({
+          where: { id: lock.id, status: { in: ['ACTIVE', 'EXPIRED', 'RELEASED'] } },
+          data: { status: 'CONSUMED', paymentProtected: false },
+        });
+        if (claimed.count !== 1) throw new ConflictException('Booking hold is no longer active');
 
-      // Same FOR UPDATE SKIP LOCKED room selection used when confirming a
-      // legacy (booking-first) prepaid payment: money has already changed
-      // hands at this point, so this needs the stronger guarantee than the
-      // plain availability check used by the owner-approval accept flow.
-      const availableRooms = await tx.$queryRaw<Array<{ id: string }>>`
+        // Same FOR UPDATE SKIP LOCKED room selection used when confirming a
+        // legacy (booking-first) prepaid payment: money has already changed
+        // hands at this point, so this needs the stronger guarantee than the
+        // plain availability check used by the owner-approval accept flow.
+        const availableRooms = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT r.id FROM rooms r
         WHERE r.lodge_id = ${lock.lodgeId}::uuid
           AND r.room_type_id = ${lock.roomTypeId}::uuid
@@ -446,7 +471,7 @@ export class BookingsService {
           AND NOT EXISTS (SELECT 1 FROM room_availability a WHERE a.room_id = r.id
             AND a.date >= ${lock.checkInDate} AND a.date < ${lock.checkOutDate} AND a.status <> 'AVAILABLE')
           AND NOT EXISTS (SELECT 1 FROM booking_locks h WHERE h.room_id = r.id
-            AND h.id <> ${lock.id}::uuid AND h.status = 'ACTIVE' AND h.expires_at > CURRENT_TIMESTAMP
+            AND h.id <> ${lock.id}::uuid AND h.status = 'ACTIVE' AND (h.expires_at > CURRENT_TIMESTAMP OR h.payment_protected)
             AND h.check_in_date < ${lock.checkOutDate} AND h.check_out_date > ${lock.checkInDate})
           AND NOT EXISTS (
             SELECT 1 FROM bookings b
@@ -457,97 +482,102 @@ export class BookingsService {
           )
         ORDER BY r.id LIMIT 1 FOR UPDATE SKIP LOCKED
       `;
-      const selectedRoomId = availableRooms[0]?.id;
-      if (!selectedRoomId) throw new ConflictException('ROOM_UNAVAILABLE_AFTER_PAYMENT');
+        const selectedRoomId = availableRooms[0]?.id;
+        if (!selectedRoomId) throw new ConflictException('ROOM_UNAVAILABLE_AFTER_PAYMENT');
 
-      const created = await tx.booking.create({
-        data: {
-          acceptedByUserId: user.id,
-          sourceLockId: lock.id,
-          bookingCode: await this.generateBookingCode(tx),
-          checkInDate: lock.checkInDate,
-          checkOutDate: lock.checkOutDate,
-          checkoutDateFlexible: dto.checkoutDateFlexible,
-          cityId: lock.lodge.cityId,
-          commissionAmount: this.getConfiguredCommissionAmount(),
-          guestAddress: dto.guestAddress,
-          guestEmail: dto.guestEmail,
-          guestName: dto.guestName,
-          guestPhone: dto.guestPhone,
-          lodgeId: lock.lodgeId,
-          numberOfAdults: dto.numberOfAdults,
-          numberOfChildren: dto.numberOfChildren,
-          paymentStatus: PaymentStatus.FULLY_PAID,
-          pilgrimUserId: user.id,
-          roomId: selectedRoomId,
-          roomTypeId: lock.roomTypeId,
-          specialRequest: dto.specialRequest,
-          status: 'ACCEPTED',
-          totalAmount,
-          totalGuests: dto.numberOfAdults + dto.numberOfChildren,
-          guests: {
-            create: {
-              fullName: dto.guestName,
-              idProofMimeType: dto.guestIdProofMimeType,
-              idProofOriginalName: dto.guestIdProofOriginalName,
-              idProofSizeBytes: dto.guestIdProofSizeBytes,
-              idProofStoragePath: dto.guestIdProofStoragePath,
-              isPrimaryGuest: true,
-              phone: dto.guestPhone,
+        const created = await tx.booking.create({
+          data: {
+            acceptedByUserId: user.id,
+            sourceLockId: lock.id,
+            bookingCode: await this.generateBookingCode(tx),
+            checkInDate: lock.checkInDate,
+            checkOutDate: lock.checkOutDate,
+            checkoutDateFlexible: dto.checkoutDateFlexible,
+            cityId: lock.lodge.cityId,
+            commissionAmount: this.getConfiguredCommissionAmount(),
+            guestAddress: dto.guestAddress,
+            guestEmail: dto.guestEmail,
+            guestName: dto.guestName,
+            guestPhone: dto.guestPhone,
+            lodgeId: lock.lodgeId,
+            numberOfAdults: dto.numberOfAdults,
+            numberOfChildren: dto.numberOfChildren,
+            paymentStatus: PaymentStatus.FULLY_PAID,
+            pilgrimUserId: user.id,
+            roomId: selectedRoomId,
+            roomTypeId: lock.roomTypeId,
+            specialRequest: dto.specialRequest,
+            status: 'ACCEPTED',
+            totalAmount,
+            totalGuests: dto.numberOfAdults + dto.numberOfChildren,
+            guests: {
+              create: {
+                fullName: dto.guestName,
+                idProofMimeType: dto.guestIdProofMimeType,
+                idProofOriginalName: dto.guestIdProofOriginalName,
+                idProofSizeBytes: dto.guestIdProofSizeBytes,
+                idProofStoragePath: dto.guestIdProofStoragePath,
+                isPrimaryGuest: true,
+                phone: dto.guestPhone,
+              },
             },
           },
-        },
-        include: this.bookingInclude,
-      });
+          include: this.bookingInclude,
+        });
 
-      await tx.room.update({ data: { status: 'CONFIRMED' }, where: { id: selectedRoomId } });
-      await tx.bookingLock.update({ data: { status: 'CONSUMED' }, where: { id: lock.id } });
-      await tx.roomStatusHistory.create({
-        data: {
-          actorUserId: user.id,
-          bookingId: created.id,
-          fromStatus: 'AVAILABLE',
-          reason: 'BOOKING_ACCEPTED',
-          roomId: selectedRoomId,
-          toStatus: 'CONFIRMED',
-        },
-      });
-      await tx.bookingHistory.create({
-        data: {
-          action: 'BOOKING_CREATED',
-          actorUserId: user.id,
-          bookingId: created.id,
-          notes: 'Created directly as accepted after a successful prepaid Razorpay payment',
-          toStatus: 'ACCEPTED',
-        },
-      });
+        await tx.room.update({ data: { status: 'CONFIRMED' }, where: { id: selectedRoomId } });
+        await tx.bookingLock.update({
+          data: { status: 'CONSUMED', paymentProtected: false },
+          where: { id: lock.id },
+        });
+        await tx.roomStatusHistory.create({
+          data: {
+            actorUserId: user.id,
+            bookingId: created.id,
+            fromStatus: 'AVAILABLE',
+            reason: 'BOOKING_ACCEPTED',
+            roomId: selectedRoomId,
+            toStatus: 'CONFIRMED',
+          },
+        });
+        await tx.bookingHistory.create({
+          data: {
+            action: 'BOOKING_CREATED',
+            actorUserId: user.id,
+            bookingId: created.id,
+            notes: 'Created directly as accepted after a successful prepaid Razorpay payment',
+            toStatus: 'ACCEPTED',
+          },
+        });
 
-      await tx.$executeRaw`INSERT INTO payment_collections
+        await tx.$executeRaw`INSERT INTO payment_collections
         (booking_id, method, provider, amount, status, provider_order_id, provider_payment_id, provider_reference, paid_at)
         VALUES (${created.id}::uuid, 'ONLINE', 'RAZORPAY', ${totalAmount}, 'PAID',
           ${payment.providerOrderId}, ${payment.providerPaymentId}, ${payment.providerOrderId}, CURRENT_TIMESTAMP)`;
-      await tx.paymentIntent.updateMany({
-        where: { providerOrderId: payment.providerOrderId },
-        data: {
-          bookingId: created.id,
-          providerPaymentId: payment.providerPaymentId,
-          status: 'CONFIRMED',
-          guestDetails: Prisma.DbNull,
-          lastError: null,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          action: 'BOOKING_CREATED',
-          actorUserId: user.id,
-          entityId: created.id,
-          entityType: 'booking',
-        },
-      });
-      await enqueueBookingConfirmation(tx, created.id, created.guestEmail);
-      createdNow = true;
-      return created;
-    });
+        await tx.paymentIntent.updateMany({
+          where: { providerOrderId: payment.providerOrderId },
+          data: {
+            bookingId: created.id,
+            providerPaymentId: payment.providerPaymentId,
+            status: 'CONFIRMED',
+            guestDetails: Prisma.DbNull,
+            lastError: null,
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            action: 'BOOKING_CREATED',
+            actorUserId: user.id,
+            entityId: created.id,
+            entityType: 'booking',
+          },
+        });
+        await enqueueBookingConfirmation(tx, created.id, created.guestEmail);
+        createdNow = true;
+        return created;
+      },
+      { timeout: 25_000 },
+    );
 
     this.logger.log({
       operation: 'booking_transaction_completed',
@@ -1237,14 +1267,20 @@ export class BookingsService {
         deletedAt: null,
         ownerResponseDeadline: { lte: new Date() },
         status: 'PENDING_OWNER_APPROVAL',
+        collections: { none: { method: 'ONLINE', status: 'PENDING' } },
       },
     });
 
     for (const booking of expiredBookings) {
-      await this.prisma.booking.update({
+      const expired = await this.prisma.booking.updateMany({
         data: { status: 'EXPIRED' },
-        where: { id: booking.id },
+        where: {
+          id: booking.id,
+          status: 'PENDING_OWNER_APPROVAL',
+          collections: { none: { method: 'ONLINE', status: 'PENDING' } },
+        },
       });
+      if (!expired.count) continue;
       await this.bookingHistoryService.create({
         action: 'BOOKING_EXPIRED',
         bookingId: booking.id,

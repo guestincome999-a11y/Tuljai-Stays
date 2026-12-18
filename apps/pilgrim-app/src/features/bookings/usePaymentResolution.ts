@@ -5,16 +5,11 @@ import { AppState } from 'react-native';
 import type { PaymentRecoveryStatus } from './api/bookings-api';
 import { onPaymentUpdate } from './payment-outcome';
 
-const REFERENCE_MARK = '\n\nPayment reference: #';
-/** Appends the support tracking number to a status message (replacing any earlier one). */
-const withReference = (message: string, reference?: string) => {
-  const base = message.split(REFERENCE_MARK)[0] ?? message;
-  return reference ? `${base}${REFERENCE_MARK}${reference}` : base;
-};
+const delays = [0, 1500, 3000, 6000, 10000, 15000, 30000, 60000, 120000, 300000];
+const withReference = (message: string, reference?: string) =>
+  `${message}\n\nPayment reference: ${reference ?? ''}`;
 
-const delays = [0, 1000, 2000, 4000, 8000, 15000, 30000, 60000, 120000, 300000];
-
-/** Bounded reconciliation only while a checkout outcome is uncertain; refresh again on foreground. */
+/** Bounded foreground checks; PostgreSQL recovery continues after the app closes. */
 export function usePaymentResolution(
   read: (orderId: string) => Promise<PaymentRecoveryStatus>,
   confirmed: (bookingId: string, booking?: Booking | null) => void,
@@ -29,149 +24,127 @@ export function usePaymentResolution(
   } | null>(null);
   const readers = useRef({ read, confirmed, expired, noPayment });
   readers.current = { read, confirmed, expired, noPayment };
-  // Remember each order's tracking number so no state change can ever drop it from the screen.
   const references = useRef(new Map<string, string>());
-  const remember = useCallback((orderId: string, reference?: string) => {
-    if (reference) references.current.set(orderId, reference);
-    return references.current.get(orderId);
-  }, []);
+  const generation = useRef(0);
+  const requests = useRef(new Map<string, Promise<PaymentRecoveryStatus>>());
   const [revision, setRevision] = useState(0);
   const [retryCheckout, setRetryCheckout] = useState<PaymentRecoveryStatus['retryCheckout']>(null);
   const clear = useCallback(() => {
+    generation.current++;
     setState(null);
     setRetryCheckout(null);
   }, []);
   const uncertain = useCallback((orderId: string, reference?: string) => {
-    const known = remember(orderId, reference);
+    generation.current++;
+    if (reference) references.current.set(orderId, reference);
+    const known = references.current.get(orderId) ?? orderId;
+    setRetryCheckout(null);
     setState({
       orderId,
       phase: 'PENDING',
+      reference: known,
       message: withReference(
-        'Payment verification pending. We are checking your existing payment. Do not pay again.',
+        'Your payment is still being verified. Please do not make another payment. We are checking with Razorpay.',
         known,
       ),
-      reference: known,
     });
-  }, [remember]);
+  }, []);
   const verifying = useCallback((orderId: string, reference?: string) => {
-    const known = remember(orderId, reference);
+    generation.current++;
+    if (reference) references.current.set(orderId, reference);
     setState({
       orderId,
       phase: 'VERIFYING',
-      message: 'Verifying payment and confirming your booking…',
-      reference: known,
-    });
-  }, [remember]);
-  const failed = useCallback((orderId: string, reference?: string) => {
-    const known = remember(orderId, reference);
-    setState({
-      orderId,
-      phase: 'FAILED',
       message: withReference(
-        'Razorpay reported a payment failure. No money was taken. Retry to try again.',
-        known,
+        'Verifying payment and confirming your booking…',
+        reference ?? orderId,
       ),
-      reference: known,
     });
-  }, [remember]);
+  }, []);
+  // SDK failure describes one attempt. Only the backend can safely unlock a checkout.
+  const failed = uncertain;
   useEffect(
     () =>
       onPaymentUpdate(() => {
-        if (state) {
-          setState((current) =>
-            current?.phase === 'FAILED'
-              ? { ...current, phase: 'PENDING', message: 'Checking the latest payment result…' }
-              : current,
-          );
-          setRevision((value) => value + 1);
-        }
+        if (state) setRevision((value) => value + 1);
       }),
     [state?.orderId],
   );
-
   useEffect(() => {
-    if (!state || state.phase === 'EXPIRED') return;
-    // A failed attempt is read once (no polling) to fetch the tracking number and retry details.
-    const readOnce = state.phase === 'FAILED';
+    if (!state || ['FAILED', 'EXPIRED'].includes(state.phase)) return;
     let active = true;
+    const epoch = generation.current;
+    const current = () => active && epoch === generation.current;
     let timer: ReturnType<typeof setTimeout>;
     let attempt = 0;
     const check = async () => {
       try {
-        const result = await readers.current.read(state.orderId);
-        if (!active) return;
-        setRetryCheckout(result.retryCheckout);
-        const reference = remember(state.orderId, result.referenceNumber);
-        if (reference)
-          setState((current) =>
-            current && current.orderId === state.orderId && current.reference !== reference
-              ? { ...current, reference, message: withReference(current.message, reference) }
-              : current,
-          );
-        if (result.status === 'EXPIRED' || result.gatewayStatus === 'expired') {
-          setRetryCheckout(null);
-          await readers.current.expired?.(state.orderId);
-          if (active)
-            setState({
-              orderId: state.orderId,
-              phase: 'EXPIRED',
-              message: 'This unpaid payment order expired. Start a new checkout to pay.',
-            });
-          return;
+        let request = requests.current.get(state.orderId);
+        if (!request) {
+          request = readers.current.read(state.orderId);
+          requests.current.set(state.orderId, request);
+          void request.finally(() => requests.current.delete(state.orderId)).catch(() => undefined);
         }
+        const result = await request;
+        if (!current()) return;
+        const reference =
+          result.referenceNumber ?? references.current.get(state.orderId) ?? state.orderId;
+        references.current.set(state.orderId, reference);
         if (result.status === 'CONFIRMED' && result.bookingId) {
+          setRetryCheckout(null);
           setState(null);
           readers.current.confirmed(result.bookingId, result.booking);
           return;
         }
-        if (result.recoveryRequired) {
+        if (
+          result.newCheckoutAllowed &&
+          ['FAILED', 'EXPIRED', 'REFUNDED'].includes(result.status)
+        ) {
+          setRetryCheckout(null);
+          await readers.current.expired?.(state.orderId);
+          if (!current()) return;
           setState({
             orderId: state.orderId,
-            phase: 'PENDING',
-            message: withReference(
-              'Payment verification needs support review. Your payment reference is saved. Do not pay again.',
-              reference,
-            ),
-          });
-          return;
-        }
-        if (result.noPaymentMade) {
-          // Nothing was paid: hand the pilgrim back to checkout instead of waiting on "pending".
-          setState({
-            orderId: state.orderId,
-            phase: 'FAILED',
-            message: withReference(
-              'Payment was not completed. No money was taken. You can try again.',
-              reference,
-            ),
+            phase: result.status === 'FAILED' ? 'FAILED' : 'EXPIRED',
             reference,
+            message: withReference(
+              result.status === 'REFUNDED'
+                ? 'Your payment was refunded. You can start a new checkout.'
+                : result.status === 'FAILED'
+                  ? 'Your previous payment was unsuccessful. You can safely try again.'
+                  : 'This payment session has expired. You can start a new checkout.',
+              reference,
+            ),
           });
-          void readers.current.noPayment?.(state.orderId);
           return;
         }
-        if (result.gatewayStatus === 'failed') {
-          if (state.phase !== 'FAILED') failed(state.orderId);
-          return;
-        }
-        if (readOnce) return;
+        setRetryCheckout(null);
+        setState((previous) =>
+          previous?.orderId === state.orderId
+            ? {
+                ...previous,
+                phase: 'PENDING',
+                reference,
+                message: withReference(
+                  result.recoveryRequired
+                    ? 'We could not confirm your payment yet. Your transaction is being checked. Please do not pay again.'
+                    : 'Your payment is still being verified. Please do not make another payment. We are checking with Razorpay.',
+                  reference,
+                ),
+              }
+            : previous,
+        );
       } catch {
-        /* Offline/timeout remains pending, never failed. */
+        // A transport error cannot establish failure or erase a saved recovery reference.
       }
-      if (active && !readOnce) {
-        const nextDelay = delays[Math.min(attempt, delays.length - 1)]!;
-        attempt++;
-        timer = setTimeout(() => void check(), nextDelay);
-      }
+      if (current() && attempt < delays.length)
+        timer = setTimeout(() => void check(), delays[attempt++]);
     };
-    if (state.phase === 'VERIFYING') {
-      // A hung HTTP request must not leave an indefinite blocking loader.
+    if (state.phase === 'VERIFYING')
       timer = setTimeout(() => {
-        if (active) uncertain(state.orderId);
-      }, 12_000);
-    } else
-      timer = setTimeout(() => {
-        void check();
-      }, delays[attempt++]);
+        if (current()) uncertain(state.orderId);
+      }, 12000);
+    else timer = setTimeout(() => void check(), delays[attempt++]);
     const subscription = AppState.addEventListener('change', (next) => {
       if (next === 'active') setRevision((value) => value + 1);
     });
@@ -180,8 +153,7 @@ export function usePaymentResolution(
       clearTimeout(timer);
       subscription.remove();
     };
-  }, [state?.orderId, state?.phase, revision, failed, uncertain, remember]);
-
+  }, [state?.orderId, state?.phase, revision, uncertain]);
   return {
     state,
     verifying,

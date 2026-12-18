@@ -123,13 +123,13 @@ test('verification watchdog paints pending; network failures never become failed
   assert.equal([...h.timers.values()][0].delay, 12000);
   assert.equal((await h.tick()).state.phase, 'PENDING');
   for (let i = 0; i < 10; i++) await h.tick();
-  assert.equal(reads, 7);
+  assert.equal(reads, 10);
   assert.equal(h.render().state.phase, 'PENDING');
   assert.equal(h.timers.size, 0);
   h.foreground();
   h.render();
   await h.tick();
-  assert.equal(reads, 8);
+  assert.equal(reads, 11);
 });
 
 test('authoritative recovery commits the booking to UI and stops reconciliation', async () => {
@@ -149,23 +149,95 @@ test('authoritative recovery commits the booking to UI and stops reconciliation'
   assert.equal(h.timers.size, 0);
 });
 
-test('failed gateway result preserves a retry of the same order; pending checkout can be resumed', async () => {
-  const previous = { order: { orderId: 'order_existing' } };
-  let result = {
-    status: 'PENDING',
-    gatewayStatus: 'failed',
-    retryCheckout: previous,
-  };
+test('one failed attempt cannot unlock an unresolved order; late success still confirms', async () => {
+  let result = { status: 'PENDING', gatewayStatus: 'failed', retryCheckout: null };
   const h = harness(async () => result);
   h.render().uncertain('order_existing');
   h.render();
   await h.tick();
-  assert.equal(h.render().state.phase, 'FAILED');
-  assert.equal(h.render().retryCheckout.order.orderId, 'order_existing');
-  assert.equal(h.confirmed.length, 0);
+  assert.equal(h.render().state.phase, 'PENDING');
+  assert.equal(h.render().retryCheckout, null);
   result = { status: 'CONFIRMED', bookingId: 'confirmed', retryCheckout: null };
   h.update();
   h.render();
   await h.tick();
   assert.equal(h.confirmed[0][0], 'confirmed');
+});
+
+test('SDK failure and offline verification keep the order protected', async () => {
+  const h = harness(async () => {
+    throw new Error('timeout');
+  });
+  h.render().failed('order_existing');
+  h.render();
+  await h.tick();
+  assert.equal(h.render().state.phase, 'PENDING');
+  assert.equal(h.render().retryCheckout, null);
+});
+
+for (const status of ['FAILED', 'EXPIRED'])
+  test(`${status} unlock requires explicit backend permission`, async () => {
+    let result = { status, newCheckoutAllowed: false, retryCheckout: null };
+    const h = harness(async () => result);
+    h.render().uncertain('order_existing');
+    h.render();
+    await h.tick();
+    assert.equal(h.render().state.phase, 'PENDING');
+    result = { ...result, newCheckoutAllowed: true };
+    h.foreground();
+    h.render();
+    await h.tick();
+    assert.equal(h.render().state.phase, status);
+    assert.match(h.render().state.message, /order_existing/);
+    assert.equal(h.timers.size, 0);
+  });
+
+test('reconciliation uncertainty continues bounded checks and foreground recovery', async () => {
+  const h = harness(async () => ({ status: 'RECOVERY_REQUIRED', recoveryRequired: true }));
+  h.render().uncertain('order_existing');
+  h.render();
+  await h.tick();
+  assert.equal(h.render().state.phase, 'PENDING');
+  assert.match(h.render().state.message, /Please do not pay again/);
+  assert.equal(h.timers.size, 1);
+});
+
+test('an old response cannot change a new order or clear the current screen', async () => {
+  let finish;
+  const h = harness(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  h.render().uncertain('order_old');
+  h.render();
+  await h.tick();
+  h.render().uncertain('order_new');
+  h.render();
+  finish({ status: 'CONFIRMED', bookingId: 'old-booking' });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(h.render().state.orderId, 'order_new');
+  assert.equal(h.confirmed.length, 0);
+});
+
+test('foreground refresh joins an in-flight request instead of overlapping gateway checks', async () => {
+  let reads = 0,
+    finish;
+  const h = harness(() => {
+    reads++;
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  h.render().uncertain('order');
+  h.render();
+  await h.tick();
+  h.foreground();
+  h.render();
+  await h.tick();
+  assert.equal(reads, 1);
+  finish({ status: 'CONFIRMED', bookingId: 'booking' });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(h.confirmed.length, 1);
 });

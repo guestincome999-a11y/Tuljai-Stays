@@ -1,4 +1,10 @@
-import type { Booking, BookingGuestIdProofUpload, BookingLock, BookingLodgeContact, AvailabilityResponse } from '@tuljai/types';
+import type {
+  Booking,
+  BookingGuestIdProofUpload,
+  BookingLock,
+  BookingLodgeContact,
+  AvailabilityResponse,
+} from '@tuljai/types';
 
 import { apiClient } from '../../../api/client';
 import {
@@ -241,6 +247,8 @@ export async function preparePrepaidIntent(input: CreateBookingRequest): Promise
   await apiClient.post('/payments/prepaid/prepare', { ...input, paymentMethod: 'ONLINE' });
 }
 export interface PaymentRecoveryStatus {
+  newCheckoutAllowed?: boolean;
+  paymentState?: string;
   booking?: Booking | null;
   gatewayStatus?: string;
   status: string;

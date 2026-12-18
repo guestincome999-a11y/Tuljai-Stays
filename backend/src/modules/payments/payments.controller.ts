@@ -6,6 +6,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -85,6 +86,15 @@ export class PaymentsController {
   @Post('prepaid/prepare')
   public prepare(@Body() dto: CreateBookingDto, @CurrentUser() user: AuthenticatedUser) {
     return this.paymentsService.preparePrepaidIntent(dto, user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('pending-reference')
+  public pendingReference(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('orderId') orderId?: string,
+  ) {
+    return this.paymentsService.recoveryReference(user, orderId);
   }
 
   @UseGuards(JwtAuthGuard)

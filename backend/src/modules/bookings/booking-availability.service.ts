@@ -83,7 +83,7 @@ export class BookingAvailabilityService {
           ...overlap,
           roomId: null,
           status: 'ACTIVE',
-          expiresAt: { gt: new Date() },
+          OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
         },
       }),
     ]);
@@ -239,7 +239,7 @@ export class BookingAvailabilityService {
       where: {
         checkInDate: { lt: input.checkOutDate },
         checkOutDate: { gt: input.checkInDate },
-        expiresAt: { gt: new Date() },
+        OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
         id: input.excludeLockId ? { not: input.excludeLockId } : undefined,
         lodgeId: input.lodgeId,
         roomId: null,
@@ -284,7 +284,7 @@ export class BookingAvailabilityService {
           ...overlap,
           id: input.excludeLockId ? { not: input.excludeLockId } : undefined,
           status: 'ACTIVE',
-          expiresAt: { gt: new Date() },
+          OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
         },
       },
       availability: {

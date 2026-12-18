@@ -62,7 +62,7 @@ export interface AdminSettlementHistoryPage {
 
 /**
  * One row per online checkout attempt by a pilgrim (paid, abandoned, failed or stuck).
- * NEEDS_REVIEW = money was captured but the booking could not be created.
+ * NEEDS_REVIEW = gateway verification or paid booking allocation requires reconciliation.
  */
 export type AdminPaymentAttemptStatus =
   | 'PENDING'
@@ -70,7 +70,8 @@ export type AdminPaymentAttemptStatus =
   | 'PAID'
   | 'FAILED'
   | 'EXPIRED'
-  | 'NEEDS_REVIEW';
+  | 'NEEDS_REVIEW'
+  | 'REFUNDED';
 
 export interface AdminPaymentAttemptRow {
   amount: string;

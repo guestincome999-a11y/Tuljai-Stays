@@ -18,7 +18,7 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
   public onModuleInit(): void {
     // Every cycle reads the database even when idle, which counts toward Render bandwidth.
     // Webhooks and the app's own status checks reconcile immediately, so 30s is plenty here.
-    this.timer = setInterval(() => {
+    const cycle = () => {
       if (this.running) return;
       this.running = true;
       void Promise.allSettled([
@@ -33,7 +33,9 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
         .finally(() => {
           this.running = false;
         });
-    }, 30_000);
+    };
+    this.timer = setInterval(cycle, 30_000);
+    cycle();
   }
   public onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);

@@ -10,6 +10,8 @@ import {
 import { Prisma, RefundStatus } from '@prisma/client';
 import type { AuthenticatedUser } from '@tuljai/types';
 
+import type { CreateBookingDto } from '../bookings/dto/booking.dto';
+import { lockInventory } from '../bookings/inventory-lock';
 import { NotificationEventsService } from '../notifications/notification-events.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -38,6 +40,148 @@ export class RefundsService {
     private readonly notifications: NotificationsService,
     private readonly events: NotificationEventsService,
   ) {}
+
+  /** Persist a full refund in the existing ledger when a captured order cannot be allocated. */
+  public async queueLateCapture(
+    intentId: string,
+    payment: { id: string; order_id: string; amount: number; currency: string },
+  ): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        const initial = await tx.paymentIntent.findUniqueOrThrow({ where: { id: intentId } });
+        const lock = await tx.bookingLock.findUnique({
+          where: { lockCode: initial.lockCode },
+          include: { lodge: true },
+        });
+        if (lock) await lockInventory(tx, lock.roomTypeId);
+        await tx.$queryRaw`SELECT id FROM payment_intents WHERE id=${intentId}::uuid FOR UPDATE`;
+        const intent = await tx.paymentIntent.findUniqueOrThrow({ where: { id: intentId } });
+        if (['CONFIRMED', 'REFUNDED'].includes(intent.status)) return;
+        if (
+          payment.order_id !== intent.providerOrderId ||
+          payment.currency !== intent.currency ||
+          payment.amount !== Math.round(Number(intent.amount) * 100)
+        )
+          throw new BadRequestException('Late capture does not match the original order');
+        let booking = intent.bookingId
+          ? await tx.booking.findUniqueOrThrow({ where: { id: intent.bookingId } })
+          : null;
+        if (!booking) {
+          if (!lock)
+            throw new BadRequestException(
+              'Original payment hold missing; manual recovery required',
+            );
+          const dto = intent.guestDetails as unknown as CreateBookingDto | null;
+          const user = await tx.user.findUniqueOrThrow({ where: { id: intent.pilgrimUserId } });
+          booking = await tx.booking.create({
+            data: {
+              sourceLockId: lock.id,
+              bookingCode: `TJS-RF-${intent.id}`,
+              pilgrimUserId: intent.pilgrimUserId,
+              lodgeId: lock.lodgeId,
+              roomTypeId: lock.roomTypeId,
+              cityId: lock.lodge.cityId,
+              checkInDate: lock.checkInDate,
+              checkOutDate: lock.checkOutDate,
+              guestName: dto?.guestName ?? user.displayName ?? 'Guest',
+              guestPhone: dto?.guestPhone ?? user.phoneNumber ?? '',
+              guestEmail: dto?.guestEmail,
+              numberOfAdults: dto?.numberOfAdults ?? 1,
+              numberOfChildren: dto?.numberOfChildren ?? 0,
+              totalGuests: (dto?.numberOfAdults ?? 1) + (dto?.numberOfChildren ?? 0),
+              totalAmount: intent.amount,
+              status: 'CANCELLED',
+              paymentStatus: 'FULLY_PAID',
+              cancelledAt: new Date(),
+              cancellationReason: 'Late payment could not be allocated; full refund queued',
+            },
+          });
+        }
+        if (!['CANCELLED', 'EXPIRED', 'PENDING_OWNER_APPROVAL'].includes(booking.status))
+          throw new BadRequestException('Existing booking requires manual review before refund');
+        await tx.booking.update({
+          where: { id: booking.id },
+          data: { status: 'CANCELLED', paymentStatus: 'FULLY_PAID', cancelledAt: new Date() },
+        });
+        let collection = await tx.paymentCollection.findFirst({
+          where: { providerOrderId: payment.order_id, bookingId: booking.id },
+        });
+        if (!collection)
+          collection = await tx.paymentCollection.create({
+            data: {
+              bookingId: booking.id,
+              method: 'ONLINE',
+              provider: 'RAZORPAY',
+              amount: intent.amount,
+              status: 'PAID',
+              providerOrderId: payment.order_id,
+              providerPaymentId: payment.id,
+              paidAt: new Date(),
+            },
+          });
+        else
+          await tx.paymentCollection.update({
+            where: { id: collection.id },
+            data: { status: 'PAID', providerPaymentId: payment.id, paidAt: new Date() },
+          });
+        const refund = await tx.bookingRefund.upsert({
+          where: { collectionId: collection.id },
+          update: {},
+          create: {
+            reference: `late:${collection.id}`,
+            bookingId: booking.id,
+            collectionId: collection.id,
+            providerPaymentId: payment.id,
+            capturedAmount: payment.amount,
+            amount: payment.amount,
+            eligibleAmount: payment.amount,
+            percent: 100,
+            currency: payment.currency,
+            status: 'PENDING',
+            reason: 'Late captured payment: original reservation unavailable',
+          },
+        });
+        await tx.refundNotificationOutbox.upsert({
+          where: { key: `refund:${refund.id}:PENDING` },
+          update: {},
+          create: {
+            key: `refund:${refund.id}:PENDING`,
+            bookingId: booking.id,
+            refundId: refund.id,
+            status: 'PENDING',
+          },
+        });
+        await tx.paymentIntent.update({
+          where: { id: intentId },
+          data: {
+            bookingId: booking.id,
+            providerPaymentId: payment.id,
+            status: 'RECOVERY_REQUIRED',
+            lastError: 'LATE_CAPTURE_REFUND_PENDING',
+          },
+        });
+        if (lock)
+          await tx.bookingLock.updateMany({
+            where: { id: lock.id },
+            data: { paymentProtected: false, status: 'RELEASED', expiresAt: new Date() },
+          });
+        await tx.auditLog.create({
+          data: {
+            action: 'LATE_CAPTURE_REFUND_QUEUED',
+            entityType: 'payment_intent',
+            entityId: intentId,
+            metadata: {
+              orderId: payment.order_id,
+              paymentId: payment.id,
+              bookingId: booking.id,
+              refundId: refund.id,
+            },
+          },
+        });
+      },
+      { timeout: 25_000 },
+    );
+  }
 
   public async reconcilePending(): Promise<void> {
     // Events persist independently of processing, so a crash after acceptance is recoverable.
@@ -444,6 +588,13 @@ export class RefundsService {
           await tx.paymentCollection.update({
             where: { id: row.collectionId },
             data: { status: 'REFUNDED' },
+          });
+          await tx.paymentIntent.updateMany({
+            where: {
+              providerOrderId: row.collection.providerOrderId ?? '',
+              lastError: 'LATE_CAPTURE_REFUND_PENDING',
+            },
+            data: { status: 'REFUNDED', lastError: null },
           });
           const otherOnline = await tx.paymentCollection.count({
             where: {
