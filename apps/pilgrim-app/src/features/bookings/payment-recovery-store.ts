@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 
 import { apiClient } from '../../api/client';
 
+import type { BookingLockRequest } from './api/bookings-api';
+
 // Only order references; never guest data, signatures or payment credentials.
 const key = (userId: string) => `tuljai.pending-payment.${userId}`;
 const writes = new Map<string, Promise<unknown>>();
@@ -42,13 +44,19 @@ export function clearPendingPayment(userId: string, resolvedOrderId?: string): P
   });
 }
 /** Repair missing or stale storage from authenticated backend state on reopen. */
-export async function restorePendingPayment(userId: string): Promise<string | null> {
+export async function restorePendingPayment(
+  userId: string,
+  scope?: BookingLockRequest,
+): Promise<string | null> {
   const saved = await readPendingPayment(userId);
-  let result: { orderId: string | null };
+  let result: { orderId: string | null; keepSavedReference?: boolean };
   try {
-    result = await apiClient.get<{ orderId: string | null }>('/payments/pending-reference', {
-      params: saved ? { orderId: saved } : undefined,
-    });
+    result = await apiClient.get<{ orderId: string | null; keepSavedReference?: boolean }>(
+      '/payments/pending-reference',
+      {
+        params: { ...scope, ...(saved ? { orderId: saved } : {}) },
+      },
+    );
   } catch (error) {
     // Older backend during an additive rollout: retain its existing recovery behavior.
     if (error instanceof ApplicationError && error.details.statusCode === 404) return saved;
@@ -57,6 +65,7 @@ export async function restorePendingPayment(userId: string): Promise<string | nu
   return serialized(userId, async () => {
     const current = await read(userId);
     if (current !== saved) return current;
+    if (!result.orderId && result.keepSavedReference) return null;
     await write(userId, result.orderId);
     return result.orderId;
   });

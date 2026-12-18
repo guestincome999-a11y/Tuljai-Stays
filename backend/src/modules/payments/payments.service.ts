@@ -339,7 +339,40 @@ export class PaymentsService {
     return { ready: true };
   }
 
-  public async recoveryReference(user: AuthenticatedUser, savedOrderId?: string) {
+  public async recoveryReference(
+    user: AuthenticatedUser,
+    savedOrderId?: string,
+    scope?: Partial<CreateBookingLockDto>,
+  ) {
+    const scoped = scope && Object.values(scope).some((value) => value !== undefined);
+    if (scoped) {
+      if (!scope.lodgeId || !scope.roomTypeId || !scope.checkInDate || !scope.checkOutDate)
+        throw new BadRequestException(
+          'Payment recovery requires the lodge, room type and both stay dates',
+        );
+      const matches = await this.prisma.$queryRaw<Array<{ orderId: string }>>`
+        SELECT i.provider_order_id AS "orderId" FROM payment_intents i
+        LEFT JOIN booking_locks h ON h.lock_code=i.lock_code
+        LEFT JOIN bookings b ON b.id=i.booking_id
+        WHERE i.pilgrim_user_id=${user.id}::uuid
+          AND COALESCE(h.lodge_id,b.lodge_id)=${scope.lodgeId}::uuid
+          AND COALESCE(h.room_type_id,b.room_type_id)=${scope.roomTypeId}::uuid
+          AND COALESCE(h.check_in_date,b.check_in_date)=${scope.checkInDate}::date
+          AND COALESCE(h.check_out_date,b.check_out_date)=${scope.checkOutDate}::date
+          AND (i.provider_order_id=${savedOrderId ?? ''} OR
+            (i.status IN ('PENDING','RECOVERY_REQUIRED') AND
+              (i.guest_details IS NOT NULL OR i.booking_id IS NOT NULL OR h.payment_protected)))
+        ORDER BY (i.provider_order_id=${savedOrderId ?? ''}) DESC,i.created_at DESC LIMIT 1`;
+      if (matches[0]) return { orderId: matches[0].orderId };
+      // An unrelated recovery reference stays saved; its original obligation is still protected.
+      const owned = savedOrderId
+        ? await this.prisma.paymentIntent.findFirst({
+            where: { providerOrderId: savedOrderId, pilgrimUserId: user.id },
+            select: { id: true },
+          })
+        : null;
+      return { orderId: null, keepSavedReference: Boolean(owned) };
+    }
     if (savedOrderId && savedOrderId.length <= 100) {
       const owned = await this.prisma.paymentIntent.findFirst({
         where: { providerOrderId: savedOrderId, pilgrimUserId: user.id },

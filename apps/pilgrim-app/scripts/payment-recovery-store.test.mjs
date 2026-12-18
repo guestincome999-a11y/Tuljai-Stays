@@ -84,3 +84,23 @@ test('a stale backend response cannot replace a newly saved checkout', async () 
   assert.equal(await restore, 'new');
   assert.equal(await h.readPendingPayment('user'), 'new');
 });
+
+test('a pending payment for another stay remains saved without blocking the selected stay', async () => {
+  let requested;
+  const h = harness(async (_path, options) => {
+    requested = options.params;
+    return { orderId: null, keepSavedReference: true };
+  });
+  await h.rememberPendingPayment('user', 'different-stay');
+  const scope = {
+    lodgeId: 'lodge',
+    roomTypeId: 'room',
+    checkInDate: '2026-12-18',
+    checkOutDate: '2026-12-19',
+  };
+  assert.equal(await h.restorePendingPayment('user', scope), null);
+  assert.equal(await h.readPendingPayment('user'), 'different-stay');
+  assert.equal(requested.lodgeId, scope.lodgeId);
+  assert.equal(requested.checkInDate, scope.checkInDate);
+  assert.equal(requested.orderId, 'different-stay');
+});

@@ -33,7 +33,7 @@ Room/date and payer locks serialize preparation of the same obligation. Protecte
 
 Late captures retry the original reservation under the inventory lock and source-lock uniqueness. A reservation whose dates have passed, whose room is unavailable, or which would duplicate a newer confirmed replacement is recorded in the existing cancellation/refund ledger with a full refund. No untracked refund POST is used. Existing refund workers, audit records and durable notifications handle delivery and intervention.
 
-Both checkout implementations retain payment references and restore them from the authenticated backend when local storage is stale or missing. Foreground polling is bounded and resumes on app foreground. SDK failure stays pending until the backend explicitly returns `newCheckoutAllowed`. Verified failure, expiry or refund clears only the resolved local reference and releases the active checkout state. In-flight responses cannot overwrite newer orders.
+Both checkout implementations retain payment references and restore them from the authenticated backend when local storage is stale or missing. Recovery is scoped to the selected lodge, room type and stay dates. Unrelated unresolved payments remain protected and saved without blocking a different stay. Foreground polling is bounded and resumes on app foreground. SDK failure stays pending until the backend explicitly returns `newCheckoutAllowed`. Verified failure, expiry or refund clears only the resolved local reference and releases the active checkout state. In-flight responses cannot overwrite newer orders.
 
 ## Verification and release
 
@@ -56,3 +56,7 @@ After the new backend deployment and matching Expo update are verified:
 7. Do not cancel a confirmed live booking until the user specifies whether they intend to keep it or cancel it after testing.
 
 Do not describe this acceptance run as completed until its observed results are recorded. Deployment IDs, commit hash, final test totals and the device outcome belong in the delivery report.
+
+## Device findings during live acceptance
+
+The phone restored historical order `order_U73PzeCgT6Qk4X`; a backend check safely expired it as unpaid and displayed support reference `110091`, allowing a fresh checkout. The next account-wide recovery lookup selected another historical order (`order_TX3WHxtDZEubjR`, reference `110008`) requiring reconciliation. This exposed the need to scope recovery to the selected stay. The follow-up preserves that historical payment and its hold, while matching recovery to the requested lodge, room type and dates. Database and storage regressions cover both matching and unrelated obligations. No live charge was made during these observations.

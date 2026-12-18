@@ -1775,6 +1775,79 @@ test(
           );
         },
       );
+      await t.test(
+        'recovery is scoped to the selected obligation and preserves unrelated pending holds',
+        async () => {
+          const f = await fixture(1);
+          await db.bookingLock.update({
+            where: { id: f.lock.id },
+            data: { paymentProtected: true },
+          });
+          const payments = new PaymentsService({}, a, db, {}, notifications, notifications);
+          const original = {
+            lodgeId: f.lodge.id,
+            roomTypeId: f.roomType.id,
+            checkInDate: '2026-12-01',
+            checkOutDate: '2026-12-03',
+          };
+          const unrelated = await payments.recoveryReference(f.user, f.payment.providerOrderId, {
+            ...original,
+            checkInDate: '2026-12-18',
+            checkOutDate: '2026-12-19',
+          });
+          assert.equal(unrelated.orderId, null);
+          assert.equal(unrelated.keepSavedReference, true);
+          assert.equal(
+            (await payments.recoveryReference(f.user, undefined, original)).orderId,
+            f.payment.providerOrderId,
+          );
+          assert.equal(
+            (
+              await payments.recoveryReference(
+                { ...f.user, id: randomUUID() },
+                f.payment.providerOrderId,
+                original,
+              )
+            ).orderId,
+            null,
+          );
+          assert.equal(
+            (await db.paymentIntent.findUniqueOrThrow({ where: { lockCode: f.lock.lockCode } }))
+              .status,
+            'PENDING',
+          );
+          assert.equal(
+            (await db.bookingLock.findUniqueOrThrow({ where: { id: f.lock.id } })).paymentProtected,
+            true,
+          );
+        },
+      );
+      await t.test(
+        'a never-prepared order does not become a pending payment blocker for its own checkout',
+        async () => {
+          const f = await fixture(1);
+          await db.paymentIntent.update({
+            where: { lockCode: f.lock.lockCode },
+            data: { guestDetails: Prisma.DbNull },
+          });
+          const payments = new PaymentsService({}, a, db, {}, notifications, notifications);
+          const scope = {
+            lodgeId: f.lodge.id,
+            roomTypeId: f.roomType.id,
+            checkInDate: '2026-12-01',
+            checkOutDate: '2026-12-03',
+          };
+          assert.equal((await payments.recoveryReference(f.user, undefined, scope)).orderId, null);
+          await db.bookingLock.update({
+            where: { id: f.lock.id },
+            data: { paymentProtected: true },
+          });
+          assert.equal(
+            (await payments.recoveryReference(f.user, undefined, scope)).orderId,
+            f.payment.providerOrderId,
+          );
+        },
+      );
     } finally {
       await db.$disconnect();
       await db2.$disconnect();

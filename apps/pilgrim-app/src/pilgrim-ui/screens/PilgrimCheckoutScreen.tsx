@@ -145,17 +145,28 @@ export function PilgrimCheckoutScreen() {
       setPreparationAllowed(true);
     },
   );
+
+  const room = lodge?.rooms.find((item) => item.id === roomId) ?? lodge?.rooms[0];
   useEffect(() => {
     let active = true;
     setPreparationAllowed(false);
-    if (auth.user?.id)
-      void restorePendingPayment(auth.user.id)
+    if (auth.user?.id && lodge && room)
+      void restorePendingPayment(auth.user.id, {
+        lodgeId: lodge.id,
+        roomTypeId: room.id,
+        checkInDate,
+        checkOutDate,
+      })
         .then((orderId) => {
           if (!active) return;
           if (orderId) {
             activeOrder.current = orderId;
             resolution.uncertain(orderId);
-          } else setPreparationAllowed(true);
+          } else {
+            activeOrder.current = null;
+            resolution.clear();
+            setPreparationAllowed(true);
+          }
         })
         .catch(() => {
           if (active)
@@ -166,9 +177,8 @@ export function PilgrimCheckoutScreen() {
     return () => {
       active = false;
     };
-  }, [auth.user?.id, resolution.uncertain]);
+  }, [auth.user?.id, resolution.uncertain, lodge?.id, room?.id, checkInDate, checkOutDate]);
 
-  const room = lodge?.rooms.find((item) => item.id === roomId) ?? lodge?.rooms[0];
   const checkInOptions = useMemo(() => buildDateOptions(startOfToday(), 60), []);
   const checkoutOptions = useMemo(
     () => buildDateOptions(addDays(parseDateOnly(checkInDate), 1), 60),
@@ -514,7 +524,12 @@ export function PilgrimCheckoutScreen() {
     if (auth.user?.id) {
       setSubmitting(true);
       try {
-        const pendingOrder = await restorePendingPayment(auth.user.id);
+        const pendingOrder = await restorePendingPayment(
+          auth.user.id,
+          lodge && room
+            ? { lodgeId: lodge.id, roomTypeId: room.id, checkInDate, checkOutDate }
+            : undefined,
+        );
         if (pendingOrder) {
           activeOrder.current = pendingOrder;
           const status = await getPaymentStatus(pendingOrder);

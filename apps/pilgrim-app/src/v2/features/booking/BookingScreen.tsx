@@ -170,14 +170,18 @@ export function BookingScreen({
   useEffect(() => {
     let active = true;
     setPreparationAllowed(false);
-    if (session.user?.id)
-      void restorePendingPayment(session.user.id)
+    if (session.user?.id && stay)
+      void restorePendingPayment(session.user.id, stay)
         .then((orderId) => {
           if (!active) return;
           if (orderId) {
             activeOrder.current = orderId;
             resolution.uncertain(orderId);
-          } else setPreparationAllowed(true);
+          } else {
+            activeOrder.current = null;
+            resolution.clear();
+            setPreparationAllowed(true);
+          }
         })
         .catch(() => {
           if (active)
@@ -188,7 +192,14 @@ export function BookingScreen({
     return () => {
       active = false;
     };
-  }, [session.user?.id, resolution.uncertain]);
+  }, [
+    session.user?.id,
+    resolution.uncertain,
+    stay?.lodgeId,
+    stay?.roomTypeId,
+    stay?.checkInDate,
+    stay?.checkOutDate,
+  ]);
 
   function chooseRoom(id: string) {
     setRoomTypeId(id);
@@ -292,7 +303,7 @@ export function BookingScreen({
     if (session.user?.id) {
       setSubmitting(true);
       try {
-        const pending = await restorePendingPayment(session.user.id);
+        const pending = await restorePendingPayment(session.user.id, stay ?? undefined);
         if (pending) {
           activeOrder.current = pending;
           const status = await getPrepaidPaymentStatus(pending);

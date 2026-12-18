@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { AuthenticatedUser } from '@tuljai/types';
-import { IsString, MaxLength } from 'class-validator';
+import { IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import type { FastifyRequest } from 'fastify';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -22,6 +22,14 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { CreateBookingDto, CreateBookingLockDto } from '../bookings/dto/booking.dto';
 
 import { PaymentsService } from './payments.service';
+
+class RecoveryReferenceQueryDto {
+  @IsOptional() @IsString() @MaxLength(100) orderId?: string;
+  @IsOptional() @IsUUID() lodgeId?: string;
+  @IsOptional() @IsUUID() roomTypeId?: string;
+  @IsOptional() @IsDateString() checkInDate?: string;
+  @IsOptional() @IsDateString() checkOutDate?: string;
+}
 
 class VerifyRazorpayPaymentDto {
   @IsString()
@@ -92,9 +100,10 @@ export class PaymentsController {
   @Get('pending-reference')
   public pendingReference(
     @CurrentUser() user: AuthenticatedUser,
-    @Query('orderId') orderId?: string,
+    @Query() query: RecoveryReferenceQueryDto,
   ) {
-    return this.paymentsService.recoveryReference(user, orderId);
+    const { orderId, ...scope } = query;
+    return this.paymentsService.recoveryReference(user, orderId, scope);
   }
 
   @UseGuards(JwtAuthGuard)
