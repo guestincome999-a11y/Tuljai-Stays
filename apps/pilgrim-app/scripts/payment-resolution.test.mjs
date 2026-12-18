@@ -99,7 +99,7 @@ function harness(read) {
     confirmed,
     timers,
     foreground: () => foreground?.('active'),
-    update: () => update?.(),
+    update: (result) => update?.(result),
     tick: async () => {
       const entry = timers.entries().next().value;
       if (entry) {
@@ -120,7 +120,7 @@ test('verification watchdog paints pending; network failures never become failed
   });
   h.render().verifying('order_existing');
   assert.equal(h.render().state.phase, 'VERIFYING');
-  assert.equal([...h.timers.values()][0].delay, 12000);
+  assert.equal([...h.timers.values()][0].delay, 1500);
   assert.equal((await h.tick()).state.phase, 'PENDING');
   for (let i = 0; i < 10; i++) await h.tick();
   assert.equal(reads, 10);
@@ -170,6 +170,8 @@ test('SDK failure and offline verification keep the order protected', async () =
   });
   h.render().failed('order_existing');
   h.render();
+  await h.tick();
+  assert.equal(h.render().state.phase, 'VERIFYING');
   await h.tick();
   assert.equal(h.render().state.phase, 'PENDING');
   assert.equal(h.render().retryCheckout, null);
@@ -240,4 +242,43 @@ test('foreground refresh joins an in-flight request instead of overlapping gatew
   finish({ status: 'CONFIRMED', bookingId: 'booking' });
   for (let i = 0; i < 10; i++) await Promise.resolve();
   assert.equal(h.confirmed.length, 1);
+});
+
+test('a verified realtime capture wins before the verification screen and needs no status request', async () => {
+  let reads = 0;
+  const h = harness(async () => {
+    reads++;
+    throw new Error('must not poll');
+  });
+  h.render().verifying('order_fast');
+  h.render();
+  const booking = {
+    id: 'book_fast',
+    bookingCode: 'TJS-FAST',
+    status: 'ACCEPTED',
+    paymentStatus: 'FULLY_PAID',
+  };
+  h.update({ orderId: 'order_other', status: 'CONFIRMED', bookingId: booking.id, booking });
+  assert.equal(h.confirmed.length, 0);
+  h.update({ orderId: 'order_fast', status: 'CONFIRMED', bookingId: booking.id, booking });
+  assert.equal(h.confirmed[0][0], booking.id);
+  assert.equal(h.render().state, null);
+  assert.equal(reads, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test('verified realtime failure paints failure immediately while ambiguous events cannot unlock', async () => {
+  const h = harness(async () => ({ status: 'PENDING', retryCheckout: null }));
+  h.render().verifying('order_fast');
+  h.render();
+  h.update({ orderId: 'order_fast', status: 'FAILED', newCheckoutAllowed: false });
+  assert.equal(h.render().state.phase, 'VERIFYING');
+  h.update({
+    orderId: 'order_fast',
+    status: 'FAILED',
+    newCheckoutAllowed: true,
+    referenceNumber: '123',
+  });
+  assert.equal(h.render().state.phase, 'FAILED');
+  assert.match(h.render().state.message, /safely try again/);
 });

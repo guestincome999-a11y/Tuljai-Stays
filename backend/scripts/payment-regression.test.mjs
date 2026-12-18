@@ -882,3 +882,87 @@ test('unmapped database diagnostics identify capacity errors without exposing dr
   });
   assert.doesNotMatch(JSON.stringify(safeDatabaseDiagnostics(error)), /private|payment|SQL|guest/);
 });
+
+test(
+  'signed captured webhooks commit and push the verified booking without another gateway fetch',
+  { timeout: 3000 },
+  async () => {
+    process.env.RAZORPAY_WEBHOOK_SECRET = 'synthetic-fast-webhook';
+    let booked = 0,
+      pushed = 0;
+    const seen = new Set();
+    let finish;
+    const delivered = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const intent = {
+      id: 'intent',
+      status: 'PENDING',
+      lockCode: 'hold',
+      pilgrimUserId: 'user',
+      amount: 1,
+      currency: 'INR',
+      guestDetails: { guestName: 'Synthetic' },
+    };
+    const tx = {
+      paymentWebhookEvent: {
+        createMany: async ({ data }) => {
+          if (seen.has(data.id)) return { count: 0 };
+          seen.add(data.id);
+          return { count: 1 };
+        },
+      },
+      paymentIntent: { updateMany: async () => ({ count: 1 }) },
+      $executeRaw: async () => 0,
+    };
+    const gateway = new RazorpayProvider();
+    gateway.getPayment = () => assert.fail('must use signed capture facts');
+    gateway.getOrder = () => assert.fail('must use signed capture facts');
+    const service = new PaymentsService(
+      {},
+      {
+        createPrepaidBooking: async (_details, _user, payment) => {
+          booked++;
+          assert.equal(payment.amount, 100);
+          intent.status = 'CONFIRMED';
+          intent.bookingId = 'book';
+          return { id: 'book', status: 'ACCEPTED', paymentStatus: 'FULLY_PAID' };
+        },
+      },
+      { $transaction: async (fn) => fn(tx), paymentIntent: { findUnique: async () => intent } },
+      gateway,
+      {},
+      {
+        paymentResolved: (user, payload) => {
+          pushed++;
+          assert.equal(user, 'user');
+          assert.equal(payload.bookingId, 'book');
+          finish();
+        },
+      },
+    );
+    const raw = Buffer.from(
+      JSON.stringify({
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay',
+              order_id: 'order',
+              status: 'captured',
+              captured: true,
+              amount: 100,
+              currency: 'INR',
+            },
+          },
+        },
+      }),
+    );
+    const sig = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(raw).digest('hex');
+    await service.receiveWebhook(raw, sig, 'evt-fast');
+    await delivered;
+    await service.receiveWebhook(raw, sig, 'evt-fast');
+    assert.equal(booked, 1);
+    assert.equal(pushed, 1);
+  },
+);

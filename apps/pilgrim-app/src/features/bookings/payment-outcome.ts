@@ -1,3 +1,7 @@
+import type { PaymentRecoveryStatus } from './api/bookings-api';
+
+export type PaymentUpdate = PaymentRecoveryStatus & { orderId: string };
+
 /** Only an explicit gateway failure is a failure. SDK dismissal/network codes are uncertain. */
 export function isExplicitPaymentFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -37,13 +41,13 @@ export function paymentTiming(
   );
 }
 
-const paymentListeners = new Set<() => void>();
-export function onPaymentUpdate(listener: () => void): () => void {
+const paymentListeners = new Set<(result?: PaymentUpdate) => void>();
+export function onPaymentUpdate(listener: (result?: PaymentUpdate) => void): () => void {
   paymentListeners.add(listener);
   return () => {
     paymentListeners.delete(listener);
   };
 }
-export function requestPaymentReconciliation(): void {
-  for (const listener of paymentListeners) listener();
+export function requestPaymentReconciliation(result?: PaymentUpdate): void {
+  for (const listener of paymentListeners) listener(result);
 }

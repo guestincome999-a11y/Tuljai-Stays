@@ -6,6 +6,7 @@ import type { Socket } from 'socket.io-client';
 
 import { notifyAvailabilityChange } from '../../features/bookings/availability-sync';
 import { requestPaymentReconciliation } from '../../features/bookings/payment-outcome';
+import type { PaymentUpdate } from '../../features/bookings/payment-outcome';
 import { notificationState } from '../../features/notifications/notification-count-store';
 import { extraStrings, realtimeMessages } from '../i18n/extraStrings';
 import { useLang } from '../i18n/language';
@@ -94,6 +95,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     }, 45_000);
     socket.on('system:error', () => {
       void refreshAccessToken();
+    });
+    socket.on('payment:resolved', (payload: PaymentUpdate) => {
+      if (payload && typeof payload.orderId === 'string') requestPaymentReconciliation(payload);
     });
     for (const name of EVENT_NAMES) {
       socket.on(name, (payload?: { lodgeId?: string; isActive?: boolean }) => {

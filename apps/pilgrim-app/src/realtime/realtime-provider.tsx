@@ -4,6 +4,7 @@ import { Snackbar } from 'react-native-paper';
 import { useAuth } from '../auth/auth-context';
 import { notifyAvailabilityChange } from '../features/bookings/availability-sync';
 import { requestPaymentReconciliation } from '../features/bookings/payment-outcome';
+import type { PaymentUpdate } from '../features/bookings/payment-outcome';
 
 import { createRealtimeSocket, type RealtimeSocket } from './realtime-client';
 import {
@@ -34,6 +35,7 @@ const eventNames: PilgrimRealtimeEventName[] = [
   'booking:expired',
   'booking:rejected',
   'booking:updated',
+  'payment:resolved',
   'checkin:completed',
   'checkout:completed',
   'lodge:catalog-updated',
@@ -95,6 +97,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
     for (const eventName of eventNames) {
       socket.on(eventName, (payload) => {
+        if (eventName === 'payment:resolved') {
+          if (isRecord(payload) && typeof payload.orderId === 'string')
+            requestPaymentReconciliation(payload as unknown as PaymentUpdate);
+          return;
+        }
         if (eventName === 'room:availability-updated') {
           notifyAvailabilityChange(
             isRecord(payload) && typeof payload.lodgeId === 'string' ? payload.lodgeId : undefined,

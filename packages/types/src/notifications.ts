@@ -35,6 +35,7 @@ export type SocketEventName =
   | 'booking:cancelled'
   | 'booking:expired'
   | 'booking:updated'
+  | 'payment:resolved'
   | 'qr:generated'
   | 'qr:scan-success'
   | 'qr:scan-failed'

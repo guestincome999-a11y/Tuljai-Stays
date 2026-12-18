@@ -299,7 +299,8 @@ export class PaymentsService {
     if (existing?.status === 'CONFIRMED') return { ready: true };
     if (lock.status !== 'ACTIVE' || lock.expiresAt <= new Date())
       throw new BadRequestException('Payment hold expired; check payment status before retrying');
-    if (existing?.guestDetails) return { ready: true };
+    if (existing?.guestDetails && JSON.stringify(existing.guestDetails) === JSON.stringify(dto))
+      return { ready: true };
     await this.bookingsService.validatePrepaidGuest(dto, user, lock.roomTypeId);
     const details = JSON.parse(JSON.stringify(dto)) as Prisma.InputJsonValue;
     await this.prisma.$transaction(async (tx) => {
@@ -425,7 +426,32 @@ export class PaymentsService {
       recoveryRequired: latest.status === 'RECOVERY_REQUIRED',
       referenceNumber: latest.referenceNumber,
       noPaymentMade: newCheckoutAllowed,
-      retryCheckout: null,
+      retryCheckout:
+        latest.lastError === 'GATEWAY_CREATED' && latest.guestDetails && latest.lockCode
+          ? await this.preparedCheckout(latest.lockCode, latest.guestDetails, user)
+          : null,
+    };
+  }
+
+  private async preparedCheckout(lockCode: string, details: unknown, user: AuthenticatedUser) {
+    const hold = await this.prisma.bookingLock.findFirst({
+      where: { lockCode, pilgrimUserId: user.id },
+      include: { lodge: { select: { name: true } } },
+    });
+    if (!hold || hold.status !== 'ACTIVE' || !hold.providerOrderId || hold.orderAmount === null)
+      return null;
+    return {
+      lodgeName: hold.lodge.name,
+      checkInDate: hold.checkInDate.toISOString().slice(0, 10),
+      checkOutDate: hold.checkOutDate.toISOString().slice(0, 10),
+      guestDetails: details,
+      order: {
+        lockCode,
+        orderId: hold.providerOrderId,
+        amount: Math.round(Number(hold.orderAmount) * 100),
+        currency: 'INR',
+        keyId: process.env.RAZORPAY_KEY_ID,
+      },
     };
   }
 
@@ -488,7 +514,18 @@ export class PaymentsService {
     }
     const event = parsed as {
       event?: string;
-      payload?: { payment?: { entity?: { id?: string; order_id?: string } } };
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            status?: string;
+            captured?: boolean;
+            amount?: number;
+            currency?: string;
+          };
+        };
+      };
     };
     if (
       ['refund.created', 'refund.processed', 'refund.failed', 'refund.speed_changed'].includes(
@@ -551,12 +588,67 @@ export class PaymentsService {
       }
       return true;
     });
-    await this.commissionPayments?.receiveVerifiedWebhook(payment.order_id);
     if (accepted)
-      void this.reconcileOrder(payment.order_id).catch(() =>
-        this.logger.warn({ operation: 'webhook_reconciliation_failed', eventId }),
-      );
+      void (
+        event.event === 'payment.captured' &&
+        payment.status === 'captured' &&
+        payment.captured === true &&
+        Number.isSafeInteger(payment.amount) &&
+        payment.currency
+          ? this.commitWebhookCapture(
+              payment as { id: string; order_id: string; amount: number; currency: string },
+            )
+          : this.reconcileOrder(payment.order_id)
+      ).catch(() => this.logger.warn({ operation: 'webhook_reconciliation_failed', eventId }));
+    await this.commissionPayments?.receiveVerifiedWebhook(payment.order_id);
     return { received: true };
+  }
+
+  /** Signed captured facts need no second gateway fetch; the atomic commit
+   * still validates the stored order/amount/identity and inventory. */
+  private async commitWebhookCapture(payment: {
+    id: string;
+    order_id: string;
+    amount: number;
+    currency: string;
+  }) {
+    const intent = await this.prisma.paymentIntent.findUnique({
+      where: { providerOrderId: payment.order_id },
+    });
+    if (
+      !intent ||
+      intent.bookingId ||
+      !intent.guestDetails ||
+      intent.status === 'REFUNDED' ||
+      intent.lastError === 'LATE_CAPTURE_REFUND_PENDING' ||
+      intent.currency !== payment.currency ||
+      Math.round(Number(intent.amount) * 100) !== payment.amount
+    )
+      return this.reconcileOrder(payment.order_id);
+    try {
+      const booking = await this.bookingsService.createPrepaidBooking(
+        intent.guestDetails as unknown as CreateBookingDto,
+        { id: intent.pilgrimUserId, isActive: true, phoneNumber: null, roles: ['PILGRIM'] },
+        {
+          providerOrderId: payment.order_id,
+          providerPaymentId: payment.id,
+          amount: payment.amount,
+          currency: payment.currency,
+        },
+      );
+      this.notificationEventsService.paymentResolved?.(intent.pilgrimUserId, {
+        orderId: payment.order_id,
+        status: 'CONFIRMED',
+        bookingId: booking.id,
+        booking,
+        recoveryRequired: false,
+        newCheckoutAllowed: false,
+        retryCheckout: null,
+      });
+    } catch {
+      // Durable event replay and refund handling remain owned by reconciliation.
+      await this.reconcileOrder(payment.order_id);
+    }
   }
 
   /** Gateway reads are authoritative; stale/failed webhooks never demote a confirmed payment. */
@@ -599,7 +691,7 @@ export class PaymentsService {
       });
       if (decision !== 'SUCCESS') {
         if (decision === 'FAILED' || decision === 'EXPIRED') {
-          await this.prisma.$transaction(async (tx) => {
+          const resolved = await this.prisma.$transaction(async (tx) => {
             const lock = await tx.bookingLock.findUnique({ where: { lockCode: intent.lockCode } });
             if (lock) await lockInventory(tx, lock.roomTypeId);
             await tx.$queryRaw`SELECT id FROM payment_intents WHERE id=${intent.id}::uuid FOR UPDATE`;
@@ -671,7 +763,19 @@ export class PaymentsService {
                 metadata: { orderId, state: decision, paymentIds: payments.map((p) => p.id) },
               },
             });
+            return true;
           });
+          if (resolved)
+            this.notificationEventsService.paymentResolved?.(intent.pilgrimUserId, {
+              orderId,
+              status: decision,
+              bookingId: intent.bookingId,
+              booking: null,
+              referenceNumber: intent.referenceNumber,
+              recoveryRequired: false,
+              newCheckoutAllowed: true,
+              retryCheckout: null,
+            });
         } else {
           await this.prisma.paymentIntent.updateMany({
             where: {
@@ -724,7 +828,7 @@ export class PaymentsService {
             true,
           );
         } else if (intent.guestDetails) {
-          await this.bookingsService.createPrepaidBooking(
+          const booking = await this.bookingsService.createPrepaidBooking(
             intent.guestDetails as unknown as CreateBookingDto,
             { id: intent.pilgrimUserId, isActive: true, phoneNumber: null, roles: ['PILGRIM'] },
             {
@@ -734,6 +838,15 @@ export class PaymentsService {
               currency: payment.currency,
             },
           );
+          this.notificationEventsService.paymentResolved?.(intent.pilgrimUserId, {
+            orderId,
+            status: 'CONFIRMED',
+            bookingId: booking.id,
+            booking,
+            recoveryRequired: false,
+            newCheckoutAllowed: false,
+            retryCheckout: null,
+          });
         } else {
           throw new ConflictException('GUEST_DETAILS_NOT_PREPARED');
         }
@@ -743,7 +856,7 @@ export class PaymentsService {
           return;
         }
         await this.prisma.paymentIntent.updateMany({
-          where: { id: intent.id, status: { not: 'CONFIRMED' } },
+          where: { id: intent.id, status: { notIn: ['CONFIRMED', 'REFUNDED'] } },
           data: {
             status:
               error instanceof BadRequestException || error instanceof ConflictException
@@ -973,16 +1086,9 @@ export class PaymentsService {
         await this.preparePrepaidIntent(dto, user);
         intent = await this.prisma.paymentIntent.findUniqueOrThrow({ where: { id: intent.id } });
       }
-      let payment = await this.razorpayProvider.getPayment(input.paymentId);
+      const payment = await this.razorpayProvider.getPayment(input.paymentId);
       if (payment.id !== input.paymentId || payment.order_id !== input.orderId)
         throw new BadRequestException('Razorpay payment belongs to a different order');
-      // Razorpay's own status is the source of truth, read right now. A payment that is merely
-      // authorized usually flips to captured within a second or two, so look again briefly
-      // instead of showing "pending" for a payment that is about to succeed.
-      for (let look = 0; look < 3 && payment.status === 'authorized'; look++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        payment = await this.razorpayProvider.getPayment(input.paymentId);
-      }
       if (payment.status === 'failed') {
         void this.reconcileOrder(input.orderId).catch(() => undefined);
         throw new BadRequestException(
@@ -999,7 +1105,7 @@ export class PaymentsService {
       if (intent.status === 'CONFIRMED' && intent.bookingId)
         return this.bookingsService.getBookingById(intent.bookingId, user);
       try {
-        return await this.bookingsService.createPrepaidBooking(
+        const booking = await this.bookingsService.createPrepaidBooking(
           intent.guestDetails as unknown as CreateBookingDto,
           user,
           {
@@ -1009,9 +1115,19 @@ export class PaymentsService {
             currency: payment.currency,
           },
         );
+        this.notificationEventsService.paymentResolved?.(user.id, {
+          orderId: input.orderId,
+          status: 'CONFIRMED',
+          bookingId: booking.id,
+          booking,
+          recoveryRequired: false,
+          newCheckoutAllowed: false,
+          retryCheckout: null,
+        });
+        return booking;
       } catch (error) {
         await this.prisma.paymentIntent.updateMany({
-          where: { id: intent.id, status: { not: 'CONFIRMED' } },
+          where: { id: intent.id, status: { notIn: ['CONFIRMED', 'REFUNDED'] } },
           data: {
             providerPaymentId: input.paymentId,
             status:
@@ -1163,7 +1279,7 @@ export class PaymentsService {
       const requiresReview =
         error instanceof ConflictException || error instanceof BadRequestException;
       await this.prisma.paymentIntent.updateMany({
-        where: { providerOrderId: input.orderId, status: { not: 'CONFIRMED' } },
+        where: { providerOrderId: input.orderId, status: { notIn: ['CONFIRMED', 'REFUNDED'] } },
         data: {
           status: requiresReview ? 'RECOVERY_REQUIRED' : 'PENDING',
           providerPaymentId: input.paymentId,

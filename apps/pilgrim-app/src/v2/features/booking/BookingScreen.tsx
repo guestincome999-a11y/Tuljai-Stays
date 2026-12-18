@@ -5,16 +5,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { PaymentRecoveryStatus } from '../../../features/bookings/api/bookings-api';
 import { guestCapacityError } from '../../../features/bookings/guest-capacity';
-import {
-  isExplicitPaymentFailure,
-  paymentTiming,
-} from '../../../features/bookings/payment-outcome';
+import { paymentTiming } from '../../../features/bookings/payment-outcome';
 import {
   restorePendingPayment,
   rememberPendingPayment,
   clearPendingPayment,
 } from '../../../features/bookings/payment-recovery-store';
 import { usePaymentResolution } from '../../../features/bookings/usePaymentResolution';
+import { useReadyPayment } from '../../../features/bookings/useReadyPayment';
 import { useStayPrice } from '../../../features/bookings/useStayPrice';
 import { BookingOutcomeScreen } from '../../../pilgrim-ui/components/BookingOutcomeScreen';
 import type { GuestBookingDetails, StayRequest } from '../../core/booking';
@@ -236,6 +234,7 @@ export function BookingScreen({
     resolution.clear();
     try {
       await rememberPendingPayment(session.user.id, previous.order.orderId);
+      resolution.verifying(previous.order.orderId);
       const payment = await openRazorpay(previous.order, {
         description: `${previous.lodgeName}: ${previous.checkInDate} to ${previous.checkOutDate}`,
         name: previous.guestDetails.guestName,
@@ -247,13 +246,12 @@ export function BookingScreen({
       const booking = await confirmRecoveredPayment({ ...previous.guestDetails, ...payment });
       complete(booking.id, 'ONLINE', booking);
       resolution.clear();
-      void clearPendingPayment(session.user.id).catch(() => undefined);
+      if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
     } catch (cause) {
       if (cause instanceof PaymentDismissedError && (await settleDismissal(previous.order.orderId)))
         return;
       const reference = referenceRef.current ?? undefined;
-      if (isExplicitPaymentFailure(cause)) resolution.failed(previous.order.orderId, reference);
-      else resolution.uncertain(previous.order.orderId, reference);
+      resolution.check(previous.order.orderId, reference);
     } finally {
       submitLock.current = false;
       setSubmitting(false);
@@ -289,6 +287,37 @@ export function BookingScreen({
     return false;
   }
 
+  const reviewDetails: GuestBookingDetails | null = idProof
+    ? {
+        guestEmail: email.trim() || undefined,
+        guestIdProof: idProof,
+        guestName: name.trim(),
+        guestPhone: `+91${phone.replace(/\D/gu, '')}`,
+        numberOfAdults: adults,
+        numberOfChildren: children,
+        specialRequest: request.trim() || undefined,
+      }
+    : null;
+  const readyPayment = useReadyPayment(
+    preparationAllowed &&
+      method === 'ONLINE' &&
+      hold.order &&
+      reviewDetails &&
+      name.trim() &&
+      /^[6-9][0-9]{9}$/.test(phone.replace(/\D/gu, '')) &&
+      session.user?.id
+      ? JSON.stringify([session.user.id, hold.order.orderId, reviewDetails])
+      : null,
+    async () => {
+      const prepared = await hold.ensureReady();
+      if (!reviewDetails || !session.user?.id) throw new Error('Check guest details');
+      await preparePrepaidIntent(prepared.lockCode, reviewDetails);
+      await rememberPendingPayment(session.user.id, prepared.order.orderId);
+      hold.beginPayment();
+      return { prepared, details: reviewDetails };
+    },
+  );
+
   async function submit() {
     if (submitLock.current) return;
     submitLock.current = true;
@@ -300,7 +329,7 @@ export function BookingScreen({
   }
 
   async function performSubmit() {
-    if (session.user?.id) {
+    if (session.user?.id && !(method === 'ONLINE' && readyPayment.ready)) {
       setSubmitting(true);
       try {
         const pending = await restorePendingPayment(session.user.id, stay ?? undefined);
@@ -310,7 +339,7 @@ export function BookingScreen({
           if (status.status === 'CONFIRMED' && status.bookingId) {
             complete(status.bookingId, 'ONLINE', status.booking);
             resolution.clear();
-            void clearPendingPayment(session.user.id).catch(() => undefined);
+            if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
           } else if (status.retryCheckout) {
             const previous = status.retryCheckout;
             Alert.alert(
@@ -372,15 +401,14 @@ export function BookingScreen({
 
     try {
       if (method === 'ONLINE') {
-        // Normally resolves instantly because the hold and order were prepared in the background.
-        const prepared = await hold.ensureReady();
+        const ready = readyPayment.ready;
+        if (!ready) return;
+        const { prepared } = ready;
         referenceRef.current = prepared.order.referenceNumber ?? null;
-        await preparePrepaidIntent(prepared.lockCode, details);
-        if (!session.user?.id) throw new Error('Please sign in again before payment.');
-        await rememberPendingPayment(session.user.id, prepared.order.orderId);
         hold.beginPayment();
         activeOrder.current = prepared.order.orderId;
         paymentTiming('payment_initiated', prepared.order.orderId);
+        resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
         const payment = await openRazorpay(prepared.order, {
           description: `${data?.lodge.name ?? ''} · ${room.name}`,
           email: details.guestEmail,
@@ -392,11 +420,11 @@ export function BookingScreen({
         paymentTiming('checkout_callback_received', prepared.order.orderId);
         resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
         captured = payment.paymentId;
-        const booking = await confirmPrepaidBooking(prepared.lockCode, details, payment);
+        const booking = await confirmPrepaidBooking(prepared.lockCode, ready.details, payment);
         hold.consume();
         complete(booking.id, 'ONLINE', booking);
         resolution.clear();
-        void clearPendingPayment(session.user.id).catch(() => undefined);
+        if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
       } else {
         await hold.settled();
         const booking = await bookPayAtLodge(stay, details);
@@ -407,8 +435,7 @@ export function BookingScreen({
         const orderId = activeOrder.current;
         if (cause instanceof PaymentDismissedError && (await settleDismissal(orderId))) return;
         const reference = referenceRef.current ?? undefined;
-        if (isExplicitPaymentFailure(cause)) resolution.failed(orderId, reference);
-        else resolution.uncertain(orderId, reference);
+        resolution.check(orderId, reference);
         return;
       }
       if (captured === null && typeof cause === 'object' && cause !== null && 'details' in cause) {
@@ -425,11 +452,11 @@ export function BookingScreen({
     }
   }
 
-  if (outcome || failure || resolution.state)
+  if (outcome || failure || (resolution.state && resolution.state.phase !== 'VERIFYING'))
     return (
       <BookingOutcomeScreen
         success={Boolean(outcome)}
-        busy={submitting && resolution.state?.phase !== 'PENDING'}
+        busy={submitting && !outcome && resolution.state?.phase !== 'PENDING'}
         pending={
           !outcome &&
           Boolean(resolution.state && !['FAILED', 'EXPIRED'].includes(resolution.state.phase))
@@ -443,13 +470,15 @@ export function BookingScreen({
             ? outcome.method === 'ONLINE'
               ? 'Payment successful'
               : 'Booking request sent'
-            : resolution.state?.phase === 'FAILED'
-              ? 'Payment failed'
-              : resolution.state?.phase === 'EXPIRED'
-                ? 'Payment order expired'
-                : resolution.state
-                  ? 'Payment verification pending'
-                  : 'Booking needs attention'
+            : resolution.retryCheckout
+              ? 'Resume secure checkout'
+              : resolution.state?.phase === 'FAILED'
+                ? 'Payment failed'
+                : resolution.state?.phase === 'EXPIRED'
+                  ? 'Payment order expired'
+                  : resolution.state
+                    ? 'Payment verification pending'
+                    : 'Booking needs attention'
         }
         message={
           outcome
@@ -786,16 +815,23 @@ export function BookingScreen({
           </Text>
         </View>
         <Button
-          disabled={roomFull || idUploading}
-          label={
-            method === 'ONLINE'
-              ? `${t(bookingStrings.payNow)} ${formatRupees(total)}`
-              : t(bookingStrings.sendRequest)
+          disabled={
+            roomFull || idUploading || submitting || (method === 'ONLINE' && !readyPayment.ready)
           }
-          loading={submitting}
+          label={
+            method === 'ONLINE' && !readyPayment.ready
+              ? 'Preparing secure checkout…'
+              : method === 'ONLINE'
+                ? `${t(bookingStrings.payNow)} ${formatRupees(total)}`
+                : t(bookingStrings.sendRequest)
+          }
+          loading={method !== 'ONLINE' && submitting}
           style={styles.cta}
           onPress={() => void submit()}
         />
+        {method === 'ONLINE' && readyPayment.error ? (
+          <Button label={`${readyPayment.error} · Retry`} onPress={readyPayment.retry} />
+        ) : null}
       </View>
 
       <DatesModal

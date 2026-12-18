@@ -20,13 +20,14 @@ import {
 } from '../../features/bookings/api/bookings-api';
 import { newCheckoutAttemptKey } from '../../features/bookings/checkout-attempt';
 import { guestCapacityError } from '../../features/bookings/guest-capacity';
-import { isExplicitPaymentFailure, paymentTiming } from '../../features/bookings/payment-outcome';
+import { paymentTiming } from '../../features/bookings/payment-outcome';
 import {
   restorePendingPayment,
   rememberPendingPayment,
   clearPendingPayment,
 } from '../../features/bookings/payment-recovery-store';
 import { usePaymentResolution } from '../../features/bookings/usePaymentResolution';
+import { useReadyPayment } from '../../features/bookings/useReadyPayment';
 import { useStayPrice } from '../../features/bookings/useStayPrice';
 import {
   AppScreen,
@@ -465,6 +466,38 @@ export function PilgrimCheckoutScreen() {
     }
   }
 
+  const reviewDetails = uploadedIdProof
+    ? {
+        checkoutDateFlexible: false,
+        guestEmail: email.trim() || undefined,
+        guestIdProofMimeType: uploadedIdProof.mimeType,
+        guestIdProofOriginalName: uploadedIdProof.originalName,
+        guestIdProofSizeBytes: uploadedIdProof.sizeBytes,
+        guestIdProofStoragePath: uploadedIdProof.storagePath,
+        guestName: name.trim(),
+        guestPhone: normalizedGuestPhone,
+        numberOfAdults: adults,
+        numberOfChildren: children,
+        specialRequest: request.trim() || undefined,
+      }
+    : null;
+  const readyPayment = useReadyPayment(
+    step === 3 && preparationAllowed && paymentMethod === 'ONLINE' && reviewDetails && auth.user?.id
+      ? JSON.stringify([auth.user.id, prepaidSignature, reviewDetails, prepaidRefreshTick])
+      : null,
+    async () => {
+      const prepared = await preparePrepaid();
+      if (!reviewDetails || !auth.user?.id) throw new Error('Check guest details');
+      const details = { ...reviewDetails, lockCode: prepared.lockCode };
+      await preparePrepaidIntent(details);
+      await rememberPendingPayment(auth.user.id, prepared.order.orderId);
+      // The backend has protected this order. Never rotate/release it while it
+      // can collect payment, including when the app leaves the review screen.
+      paymentStartedRef.current = true;
+      return { prepared, details };
+    },
+  );
+
   async function resumePayment(previous: NonNullable<PaymentRecoveryStatus['retryCheckout']>) {
     if (!auth.user?.id || submissionLock.current) return;
     submissionLock.current = true;
@@ -472,6 +505,7 @@ export function PilgrimCheckoutScreen() {
     activeOrder.current = previous.order.orderId;
     resolution.clear();
     try {
+      resolution.verifying(previous.order.orderId);
       const result = await RazorpayCheckout.open({
         key: previous.order.keyId,
         amount: previous.order.amount,
@@ -493,10 +527,9 @@ export function PilgrimCheckoutScreen() {
       setCompletedBookingId(booking.id);
       setConfirmedBooking(booking);
       resolution.clear();
-      void clearPendingPayment(auth.user.id).catch(() => undefined);
-    } catch (error) {
-      if (isExplicitPaymentFailure(error)) resolution.failed(previous.order.orderId);
-      else resolution.uncertain(previous.order.orderId);
+      if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
+    } catch {
+      resolution.check(previous.order.orderId);
     } finally {
       submissionLock.current = false;
       setSubmitting(false);
@@ -521,7 +554,7 @@ export function PilgrimCheckoutScreen() {
       );
       return;
     }
-    if (auth.user?.id) {
+    if (auth.user?.id && !(paymentMethod === 'ONLINE' && step === 3 && readyPayment.ready)) {
       setSubmitting(true);
       try {
         const pendingOrder = await restorePendingPayment(
@@ -539,7 +572,7 @@ export function PilgrimCheckoutScreen() {
             setCompletedBookingId(status.bookingId);
             setConfirmedBooking(status.booking ?? null);
             resolution.clear();
-            void clearPendingPayment(auth.user.id).catch(() => undefined);
+            if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
           } else if (status.retryCheckout) {
             const previous = status.retryCheckout;
             Alert.alert(
@@ -605,38 +638,19 @@ export function PilgrimCheckoutScreen() {
       let bookingId: string;
 
       if (paymentMethod === 'ONLINE') {
-        // The order is normally already prepared in the background (see the
-        // effect above), so this resolves instantly. If it is still in flight
-        // we await that same request; if it has gone stale we prepare a fresh
-        // one rather than pay against a hold that may lapse mid-payment.
-        let prepared = await preparePrepaid();
-        if (Date.now() - prepared.preparedAt > PREPAID_REFRESH_MS) {
-          prepared = await preparePrepaid(true);
-        }
+        const ready = readyPayment.ready;
+        if (!ready) return;
+        const { prepared, details } = ready;
         const { lockCode, order } = prepared;
-
-        const preparationStarted = performance.now();
-        await preparePrepaidIntent({
-          checkoutDateFlexible: false,
-          guestEmail: email.trim() || undefined,
-          guestIdProofMimeType: uploadedIdProof!.mimeType,
-          guestIdProofOriginalName: uploadedIdProof!.originalName,
-          guestIdProofSizeBytes: uploadedIdProof!.sizeBytes,
-          guestIdProofStoragePath: uploadedIdProof!.storagePath,
-          guestName: name.trim(),
-          guestPhone: normalizedGuestPhone,
-          lockCode,
-          numberOfAdults: adults,
-          numberOfChildren: children,
-          specialRequest: request.trim() || undefined,
-        });
-        if (__DEV__)
-          console.info('checkout_prepare_ms', Math.round(performance.now() - preparationStarted));
-        if (!auth.user?.id) throw new Error('Please sign in again before payment.');
-        await rememberPendingPayment(auth.user.id, order.orderId);
+        if (Date.now() - prepared.preparedAt > PREPAID_REFRESH_MS) {
+          activeOrder.current = order.orderId;
+          resolution.uncertain(order.orderId, order.referenceNumber);
+          return;
+        }
         paymentStartedRef.current = true;
         activeOrder.current = order.orderId;
         paymentTiming('payment_initiated', order.orderId);
+        resolution.verifying(order.orderId, order.referenceNumber);
         const result = await RazorpayCheckout.open({
           key: order.keyId,
           amount: order.amount,
@@ -662,18 +676,7 @@ export function PilgrimCheckoutScreen() {
         // If this throws (bad signature, not captured, room lost the race),
         // nothing was ever created, so there's nothing to cancel.
         const booking = await confirmPrepaidBooking({
-          checkoutDateFlexible: false,
-          guestEmail: email.trim() || undefined,
-          guestIdProofMimeType: uploadedIdProof!.mimeType,
-          guestIdProofOriginalName: uploadedIdProof!.originalName,
-          guestIdProofSizeBytes: uploadedIdProof!.sizeBytes,
-          guestIdProofStoragePath: uploadedIdProof!.storagePath,
-          guestName: name.trim(),
-          guestPhone: normalizedGuestPhone,
-          lockCode,
-          numberOfAdults: adults,
-          numberOfChildren: children,
-          specialRequest: request.trim() || undefined,
+          ...details,
           orderId: result.razorpay_order_id,
           paymentId: result.razorpay_payment_id,
           signature: result.razorpay_signature,
@@ -682,7 +685,7 @@ export function PilgrimCheckoutScreen() {
         setConfirmedBooking(booking);
         // The lock is consumed by the confirmed booking; never reuse it.
         prepaidRef.current = null;
-        void clearPendingPayment(auth.user.id).catch(() => undefined);
+        if (auth.user?.id) void clearPendingPayment(auth.user.id).catch(() => undefined);
       } else {
         // Make sure a hold released by switching to pay-at-lodge has landed,
         // since the backend counts the guest's own active holds.
@@ -710,8 +713,7 @@ export function PilgrimCheckoutScreen() {
       resolution.clear();
     } catch (error) {
       if (activeOrder.current) {
-        if (isExplicitPaymentFailure(error)) resolution.failed(activeOrder.current);
-        else resolution.uncertain(activeOrder.current);
+        resolution.check(activeOrder.current);
         return;
       }
       if (!paymentCaptured && isRoomFullError(error)) {
@@ -731,11 +733,15 @@ export function PilgrimCheckoutScreen() {
     }
   }
 
-  if (completedBookingId || paymentFailure || resolution.state) {
+  if (
+    completedBookingId ||
+    paymentFailure ||
+    (resolution.state && resolution.state.phase !== 'VERIFYING')
+  ) {
     return (
       <BookingOutcomeScreen
         success={Boolean(completedBookingId)}
-        busy={submitting && resolution.state?.phase !== 'PENDING'}
+        busy={submitting && !completedBookingId && resolution.state?.phase !== 'PENDING'}
         pending={
           !completedBookingId &&
           Boolean(resolution.state && !['FAILED', 'EXPIRED'].includes(resolution.state.phase))
@@ -749,13 +755,15 @@ export function PilgrimCheckoutScreen() {
             ? paymentMethod === 'ONLINE'
               ? 'Payment successful'
               : 'Booking request sent'
-            : resolution.state?.phase === 'FAILED'
-              ? 'Payment failed'
-              : resolution.state?.phase === 'EXPIRED'
-                ? 'Payment order expired'
-                : resolution.state
-                  ? 'Payment verification pending'
-                  : 'Booking needs attention'
+            : resolution.retryCheckout
+              ? 'Resume secure checkout'
+              : resolution.state?.phase === 'FAILED'
+                ? 'Payment failed'
+                : resolution.state?.phase === 'EXPIRED'
+                  ? 'Payment order expired'
+                  : resolution.state
+                    ? 'Payment verification pending'
+                    : 'Booking needs attention'
         }
         message={
           completedBookingId
@@ -1118,14 +1126,16 @@ export function PilgrimCheckoutScreen() {
         </PrimaryButton>
       ) : (
         <PrimaryButton
-          disabled={roomFull}
+          disabled={roomFull || submitting || (paymentMethod === 'ONLINE' && !readyPayment.ready)}
           icon={paymentMethod === 'ONLINE' ? 'lock-outline' : 'check-circle-outline'}
-          loading={submitting}
+          loading={paymentMethod !== 'ONLINE' && submitting}
           onPress={() => void confirmBooking()}
         >
-          {paymentMethod === 'ONLINE'
-            ? t(`Pay ${formatRupees(total)}`, `${formatRupees(total)} भरा`)
-            : t('Confirm booking', 'बुकिंग निश्चित करा')}
+          {paymentMethod === 'ONLINE' && !readyPayment.ready
+            ? t('Preparing secure checkout…', 'सुरक्षित पेमेंट तयार होत आहे…')
+            : paymentMethod === 'ONLINE'
+              ? t(`Pay ${formatRupees(total)}`, `${formatRupees(total)} भरा`)
+              : t('Confirm booking', 'बुकिंग निश्चित करा')}
         </PrimaryButton>
       )}
       <Text className="text-center text-xs text-warm-500">
@@ -1139,6 +1149,11 @@ export function PilgrimCheckoutScreen() {
               'तुमची विनंती लॉज मालकाकडे पाठवली जाईल',
             )}
       </Text>
+      {step === 3 && paymentMethod === 'ONLINE' && readyPayment.error ? (
+        <Pressable onPress={readyPayment.retry}>
+          <Text>{readyPayment.error} · Tap to retry</Text>
+        </Pressable>
+      ) : null}
       {step === 3 && paymentMethod === 'ONLINE' && (prepaidPreparing || prepaidError) ? (
         <Text className="text-center text-xs text-warm-400">
           {prepaidPreparing

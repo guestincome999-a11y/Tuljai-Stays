@@ -8,6 +8,7 @@ export type PilgrimRealtimeEventName = Extract<
   | 'booking:expired'
   | 'booking:rejected'
   | 'booking:updated'
+  | 'payment:resolved'
   | 'checkin:completed'
   | 'checkout:completed'
   | 'festival:updated'

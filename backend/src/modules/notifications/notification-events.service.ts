@@ -8,6 +8,13 @@ import { NotificationsService } from './notifications.service';
 @Injectable()
 export class NotificationEventsService {
   private readonly logger = new Logger(NotificationEventsService.name);
+  public paymentResolved(userId: string, payload: Record<string, unknown>): void {
+    try {
+      this.realtimeEventsService.publishToUser(userId, 'payment:resolved', payload);
+    } catch {
+      this.logger.warn({ operation: 'payment_realtime_hint_failed', orderId: payload.orderId });
+    }
+  }
   /** Lightweight post-commit hints. Disconnected clients refetch on reconnect/focus. */
   public bookingCommitted(booking: {
     id: string;

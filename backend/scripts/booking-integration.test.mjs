@@ -173,6 +173,113 @@ test(
       }
 
       await t.test(
+        'prepaid confirmation commits and returns its authoritative response in one round trip',
+        async () => {
+          const f = await fixture();
+          let calls = 0;
+          const measured = new Proxy(db, {
+            get(target, key) {
+              if (key === '$queryRaw')
+                return (...args) => {
+                  calls++;
+                  return target.$queryRaw(...args);
+                };
+              return target[key];
+            },
+          });
+          const result = await service(measured).createPrepaidBooking(f.dto, f.user, f.payment);
+          assert.equal(calls, 1);
+          assert.equal(result.paymentStatus, 'FULLY_PAID');
+          assert.equal(result.guestName, f.dto.guestName);
+          assert.equal(result.guests[0].idProofStoragePath, f.dto.guestIdProofStoragePath);
+          assert.equal(
+            await db.auditLog.count({ where: { entityId: result.id, action: 'BOOKING_CREATED' } }),
+            1,
+          );
+        },
+      );
+      await t.test(
+        'the atomic payment commit refuses unprepared or changed guest details',
+        async () => {
+          const f = await fixture();
+          await assert.rejects(
+            a.createPrepaidBooking(
+              { ...f.dto, guestName: 'Changed after preparation' },
+              f.user,
+              f.payment,
+            ),
+            /GUEST_DETAILS_NOT_PREPARED/,
+          );
+          assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 0);
+        },
+      );
+
+      await t.test(
+        'a refunded intent cannot be turned back into a confirmed booking by a stale capture',
+        async () => {
+          const f = await fixture();
+          await db.paymentIntent.update({
+            where: { providerOrderId: f.payment.providerOrderId },
+            data: { status: 'REFUNDED' },
+          });
+          await assert.rejects(
+            a.createPrepaidBooking(f.dto, f.user, f.payment),
+            /PAYMENT_ALREADY_REFUNDED/,
+          );
+          assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 0);
+          assert.equal(
+            (
+              await db.paymentIntent.findUnique({
+                where: { providerOrderId: f.payment.providerOrderId },
+              })
+            ).status,
+            'REFUNDED',
+          );
+        },
+      );
+
+      await t.test(
+        'a refund racing callback confirmation stays terminal in the payment service',
+        async () => {
+          const f = await fixture();
+          const gateway = {
+            verifyPayment: async () => ({ verified: true }),
+            getPayment: async () => {
+              await db.paymentIntent.update({
+                where: { providerOrderId: f.payment.providerOrderId },
+                data: { status: 'REFUNDED' },
+              });
+              return {
+                id: f.payment.providerPaymentId,
+                order_id: f.payment.providerOrderId,
+                amount: f.payment.amount,
+                currency: 'INR',
+                status: 'captured',
+                captured: true,
+              };
+            },
+          };
+          const paymentService = new PaymentsService({}, a, db, gateway, {}, notifications, {}, {});
+          await assert.rejects(
+            paymentService.confirmPrepaidBooking({ ...f.dto, paymentMethod: 'ONLINE' }, f.user, {
+              orderId: f.payment.providerOrderId,
+              paymentId: f.payment.providerPaymentId,
+              signature: 'synthetic',
+            }),
+          );
+          assert.equal(
+            (
+              await db.paymentIntent.findUnique({
+                where: { providerOrderId: f.payment.providerOrderId },
+              })
+            ).status,
+            'REFUNDED',
+          );
+          assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 0);
+        },
+      );
+
+      await t.test(
         'two separate connections confirming one hold create one booking and one collection',
         async () => {
           const f = await fixture();
@@ -233,32 +340,22 @@ test(
         'failure after payment insert rolls back booking, collection, room and hold',
         async () => {
           const f = await fixture();
-          const broken = new Proxy(db, {
-            get(target, key) {
-              if (key === '$transaction')
-                return (fn) =>
-                  db.$transaction((tx) =>
-                    fn(
-                      new Proxy(tx, {
-                        get(inner, field) {
-                          if (field === 'auditLog')
-                            return {
-                              create: async () => {
-                                throw new Error('INJECTED_AUDIT_FAILURE');
-                              },
-                            };
-                          return inner[field];
-                        },
-                      }),
-                    ),
-                  );
-              return target[key];
-            },
-          });
-          await assert.rejects(
-            service(broken).createPrepaidBooking(f.dto, f.user, f.payment),
-            /INJECTED_AUDIT_FAILURE/,
-          );
+          // Inject failure at the real database write, including inside the
+          // single-round-trip commit function. Proves all prior writes roll back.
+          await connection.query(`CREATE FUNCTION fail_booking_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'INJECTED_AUDIT_FAILURE'; END $$;
+            CREATE TRIGGER fail_booking_audit BEFORE INSERT ON audit_logs
+              FOR EACH ROW EXECUTE FUNCTION fail_booking_audit()`);
+          try {
+            await assert.rejects(
+              a.createPrepaidBooking(f.dto, f.user, f.payment),
+              /INJECTED_AUDIT_FAILURE/,
+            );
+          } finally {
+            await connection.query(
+              'DROP TRIGGER fail_booking_audit ON audit_logs; DROP FUNCTION fail_booking_audit()',
+            );
+          }
           assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 0);
           assert.equal(
             (await db.bookingLock.findUnique({ where: { id: f.lock.id } })).status,
