@@ -1,20 +1,19 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import type { QrDisplayPayload } from '@tuljai/types';
 // expo-media-library 57 root exports throw for legacy calls like saveToLibraryAsync,
 // so the pass download must import from the /legacy entry to actually save to the gallery.
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { captureRef } from 'react-native-view-shot';
 
 import appIcon from '../../../assets/icon.png';
 import { useAuth } from '../../auth/auth-context';
-import { getBookingQrMetadata } from '../../features/bookings/api/booking-qr-api';
-import { isActionablePassBooking, selectCurrentPassBooking } from '../booking-selection';
+import { selectPassBooking } from '../booking-selection';
 import { AppScreen, EmptyState, InfoRow, PrimaryButton, ui } from '../components';
 import { usePilgrimApp } from '../PilgrimAppProvider';
+import { useBookingPass } from '../useBookingPass';
 
 export function PilgrimPassScreen() {
   const router = useRouter();
@@ -22,43 +21,14 @@ export function PilgrimPassScreen() {
   const auth = useAuth();
   const { bookings, isSyncing, refresh, t } = usePilgrimApp();
   const requestedBookingId = typeof params.bookingId === 'string' ? params.bookingId : undefined;
-  const requestedBooking = bookings.find((item) => item.id === requestedBookingId);
-  const booking =
-    requestedBooking && isActionablePassBooking(requestedBooking)
-      ? requestedBooking
-      : selectCurrentPassBooking(bookings);
-  const [payload, setPayload] = useState<QrDisplayPayload | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
+  const booking = selectPassBooking(bookings, requestedBookingId);
+  const { payload, loading, error, reload } = useBookingPass(booking);
   const [savingPass, setSavingPass] = useState(false);
   const passCardRef = useRef<View>(null);
 
-  const loadPass = useCallback(async () => {
-    setPayload(null);
-    setError(false);
-
-    if (!booking || booking.status !== 'confirmed' || !booking.qrReady) {
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    try {
-      setPayload(await getBookingQrMetadata(booking.id));
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [booking]);
-
-  useEffect(() => {
-    void loadPass();
-  }, [loadPass]);
-
-  async function refreshPass() {
-    await refresh();
-    await loadPass();
+  function refreshPass() {
+    void refresh();
+    reload();
   }
 
   async function downloadPass() {

@@ -210,8 +210,8 @@ export function PilgrimBookingDetailScreen() {
     if (passBusy) return;
     setPassBusy(true);
     try {
-      await refresh();
       await getBookingQrMetadata(currentBookingId);
+      void refresh();
       router.push({ pathname: '/(app)/pass', params: { bookingId: currentBookingId } });
     } catch (error) {
       Alert.alert(

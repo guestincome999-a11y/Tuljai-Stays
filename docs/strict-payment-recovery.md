@@ -60,3 +60,11 @@ Do not describe this acceptance run as completed until its observed results are 
 ## Device findings during live acceptance
 
 The phone restored historical order `order_U73PzeCgT6Qk4X`; a backend check safely expired it as unpaid and displayed support reference `110091`, allowing a fresh checkout. The next account-wide recovery lookup selected another historical order (`order_TX3WHxtDZEubjR`, reference `110008`) requiring reconciliation. This exposed the need to scope recovery to the selected stay. The follow-up preserves that historical payment and its hold, while matching recovery to the requested lodge, room type and dates. Database and storage regressions cover both matching and unrelated obligations. No live charge was made during these observations.
+
+## Completed live payment and pass-loading follow-up
+
+The user completed a live INR 1 PhonePe payment. Booking TJS-2026-17467E was confirmed for Maharashtra Seva Dharamshala / Seva Twin Room, 18–19 December 2026, one adult. My Bookings displayed one matching confirmed stay; the detail screen showed Paid / Total paid INR 1 and the lodge contact details became available. Live availability decreased from 11 to 10 rooms. The user requested that this booking remain active; no cancellation or additional payment is authorized for this acceptance run.
+
+Device testing exposed a separate pass-loading delay: the detail action awaited a full account/catalogue refresh before fetching QR metadata, and history enrichment repeated three lodge lookups for every historical booking. The pass follow-up fetches the selected booking QR directly, shares lodge lookups within each history request, keeps stable QR loading across unchanged booking snapshots, validates payload identity/state/expiry, and turns an 18-second hang into a retryable state. Explicit pass links retain their requested booking identity. Safe database diagnostics log only SQLSTATE/category and the failing recovery worker; raw SQL/guest/payment data remain excluded. The UI still requires backend-authorized QR metadata.
+
+The follow-up passed 58 focused backend payment/QR tests and 29 app payment/QR/pass-loading tests, plus backend and pilgrim typechecks and builds. Final physical QR/restart results are recorded in the delivery artifact after deployment; a paid/confirmed booking alone is not recorded as a completed QR display test.

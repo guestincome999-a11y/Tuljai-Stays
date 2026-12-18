@@ -9,6 +9,8 @@ import {
 import type { ApiErrorResponse } from '@tuljai/types';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
+import { safeDatabaseDiagnostics } from './database-diagnostics';
+
 interface HttpExceptionBody {
   error?: string;
   message?: string | string[];
@@ -34,6 +36,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       // credentials or raw database error messages.
       this.logger.error({
         event: 'request_failed',
+        ...safeDatabaseDiagnostics(exception),
         requestId: request.id,
         method: request.method,
         route: request.routeOptions?.url,

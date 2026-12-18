@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 
+import { safeDatabaseDiagnostics } from '../../shared/filters/database-diagnostics';
 import { CommissionPaymentService } from '../lodges/commission-payment.service';
 
 import { PaymentsService } from './payments.service';
@@ -27,8 +28,14 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
         this.commission.reconcilePending(),
       ])
         .then((results) => {
-          if (results.some((result) => result.status === 'rejected'))
-            this.logger.error('Payment or refund recovery cycle failed');
+          results.forEach((result, index) => {
+            if (result.status === 'rejected')
+              this.logger.error({
+                operation: 'payment_recovery_cycle_failed',
+                worker: ['payments', 'refunds', 'commission'][index],
+                ...safeDatabaseDiagnostics(result.reason),
+              });
+          });
         })
         .finally(() => {
           this.running = false;

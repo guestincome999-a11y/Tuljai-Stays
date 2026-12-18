@@ -175,7 +175,8 @@ export async function uploadGuestIdProof(
 
 export async function listMyBookings(): Promise<EnrichedBooking[]> {
   const bookings = await apiClient.get<Booking[]>('/bookings/my');
-  return Promise.all(bookings.map((booking) => enrichBooking(booking)));
+  const lodges = new Map<string, ReturnType<typeof readBookingLodge>>();
+  return Promise.all(bookings.map((booking) => enrichBooking(booking, lodges)));
 }
 
 export async function getBooking(bookingId: string): Promise<EnrichedBooking> {
@@ -215,12 +216,24 @@ export function getCancellationPreview(bookingId: string) {
   }>(`/bookings/${bookingId}/cancellation-preview`);
 }
 
-async function enrichBooking(booking: Booking): Promise<EnrichedBooking> {
-  const [lodge, photos, roomTypes] = await Promise.all([
-    getLodgeDetails(booking.lodgeId).catch(() => null),
-    listLodgePhotos(booking.lodgeId).catch(() => []),
-    listLodgeRoomTypes(booking.lodgeId).catch(() => []),
+function readBookingLodge(lodgeId: string) {
+  return Promise.all([
+    getLodgeDetails(lodgeId).catch(() => null),
+    listLodgePhotos(lodgeId).catch(() => []),
+    listLodgeRoomTypes(lodgeId).catch(() => []),
   ]);
+}
+
+async function enrichBooking(
+  booking: Booking,
+  lodges = new Map<string, ReturnType<typeof readBookingLodge>>(),
+): Promise<EnrichedBooking> {
+  let lookup = lodges.get(booking.lodgeId);
+  if (!lookup) {
+    lookup = readBookingLodge(booking.lodgeId);
+    lodges.set(booking.lodgeId, lookup);
+  }
+  const [lodge, photos, roomTypes] = await lookup;
   const roomType = roomTypes.find((item) => item.id === booking.roomTypeId);
   const coverPhoto = photos.find((photo) => photo.isCover) ?? photos[0] ?? null;
   return {

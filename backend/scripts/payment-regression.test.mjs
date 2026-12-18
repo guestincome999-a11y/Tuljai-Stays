@@ -19,6 +19,7 @@ const { BookingsService } = require('../src/modules/bookings/bookings.service.ts
 const { OperationsService } = require('../src/modules/operations/operations.service.ts');
 const { PaymentsService } = require('../src/modules/payments/payments.service.ts');
 const { RazorpayProvider } = require('../src/modules/payments/providers/razorpay.provider.ts');
+const { safeDatabaseDiagnostics } = require('../src/shared/filters/database-diagnostics.ts');
 const { HttpExceptionFilter } = require('../src/shared/filters/http-exception.filter.ts');
 
 const date = (value) => new Date(`${value}T00:00:00.000Z`);
@@ -861,4 +862,23 @@ test('duplicate, stale and unversioned booking events cannot overwrite a newer b
     }).status,
     'cancelled',
   );
+});
+
+test('unmapped database diagnostics identify capacity errors without exposing driver messages', () => {
+  const error = Object.assign(new Error('private SQL and guest data'), {
+    code: 'P2039',
+    meta: {
+      driverAdapterError: {
+        cause: {
+          code: 'XX000',
+          message: 'MaxClientsInSessionMode: max clients reached; private payment details',
+        },
+      },
+    },
+  });
+  assert.deepEqual(safeDatabaseDiagnostics(error), {
+    databaseErrorCode: 'XX000',
+    databaseErrorCategory: 'CONNECTION_CAPACITY',
+  });
+  assert.doesNotMatch(JSON.stringify(safeDatabaseDiagnostics(error)), /private|payment|SQL|guest/);
 });
