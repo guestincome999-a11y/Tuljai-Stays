@@ -1,5 +1,24 @@
 # Render Deployment Guide
 
+## Active backend (18 December 2026)
+
+- Workspace: `Tuljai Stays` (`tea-dch6oltg1s2s73bhafug`).
+- Service: `tuljai-stays-backend` (`srv-dcigat4ipgvc73913ip0`).
+- API base URL: `https://tuljai-stays-backend-nega.onrender.com/api`.
+- Health endpoint: `https://tuljai-stays-backend-nega.onrender.com/api/health`.
+- Repository and deployment branch: `guestincome999-a11y/Tuljai-Stays`, `main`.
+- Database: existing external Supabase database; no database copy or reset.
+- Compute: Free, matching the previous backend. Inactive instances can sleep.
+
+Render assigns the replacement service a new hostname. Mobile binaries that embed
+an older URL need a compatible EAS Update or a rebuilt APK; updating source or EAS
+environment variables alone does not change installed apps. The owner app has no
+EAS Update configuration and requires a rebuilt APK.
+
+The Razorpay webhook destination must also use the new hostname:
+`https://tuljai-stays-backend-nega.onrender.com/api/payments/razorpay/webhook`.
+Keep the existing webhook secret when changing only its destination URL.
+
 ## Deployment Order
 
 1. Create PostgreSQL.

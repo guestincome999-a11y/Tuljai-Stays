@@ -11,7 +11,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend.onrender.com/api",
+        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend-nega.onrender.com/api",
         "EXPO_PUBLIC_OWNER_PREVIEW_PHONE": "9876500001"
       }
     },
@@ -22,14 +22,14 @@
       },
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend.onrender.com/api",
+        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend-nega.onrender.com/api",
         "EXPO_PUBLIC_OWNER_PREVIEW_PHONE": "9876500001"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend.onrender.com/api"
+        "EXPO_PUBLIC_API_BASE_URL": "https://tuljai-stays-backend-nega.onrender.com/api"
       }
     },
     "release-apk": {

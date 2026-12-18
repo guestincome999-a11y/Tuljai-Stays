@@ -3,7 +3,7 @@ import type { RefreshTokenResponse } from '@tuljai/types';
 
 import { deviceId, readAccessToken, readRefreshToken, updateAccessToken } from './session';
 
-const PRODUCTION_API_BASE_URL = 'https://tuljai-stays-backend.onrender.com/api';
+const PRODUCTION_API_BASE_URL = 'https://tuljai-stays-backend-nega.onrender.com/api';
 
 export function apiBaseUrl(): string {
   const configured = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();

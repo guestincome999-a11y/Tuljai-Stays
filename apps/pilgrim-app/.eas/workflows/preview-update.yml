@@ -15,7 +15,7 @@ jobs:
     type: update
     environment: preview
     env:
-      EXPO_PUBLIC_API_BASE_URL: https://tuljai-stays-backend.onrender.com/api
+      EXPO_PUBLIC_API_BASE_URL: https://tuljai-stays-backend-nega.onrender.com/api
       EXPO_PUBLIC_USE_MOCKS: 'false'
     params:
       channel: preview

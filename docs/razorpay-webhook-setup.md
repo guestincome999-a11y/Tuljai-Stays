@@ -40,7 +40,7 @@ policy settings, safe retries, finance checks, test-mode activation and rollout 
 - `payment.failed`
 
 The production URL recorded for this project is
-`https://tuljai-stays-backend.onrender.com/api/payments/razorpay/webhook`.
+`https://tuljai-stays-backend-nega.onrender.com/api/payments/razorpay/webhook`.
 This document does not confirm that the current deployment contains the endpoint
 or migration. Enable production delivery after the test flow succeeds and the
 production backend has the matching Live-mode configuration.
