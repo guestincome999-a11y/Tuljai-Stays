@@ -832,10 +832,12 @@ test(
           );
           const report = await finance.getReport(f.booking.lodgeId);
           assert.equal(Number(report.summary.bookingRevenue), 0);
+          assert.equal(report.reconciliation.status, 'REVIEW_REQUIRED');
           await assert.rejects(
             finance.createSettlement(
               f.booking.lodgeId,
               {
+                idempotencyKey: randomUUID(),
                 amount: 1,
                 paymentMethod: 'BANK_TRANSFER',
                 reference: 'test-bank-receipt',
@@ -843,7 +845,7 @@ test(
               },
               f.adminActor.id,
             ),
-            /exceeds/,
+            /reconciliation.*review/i,
           );
           await assert.rejects(
             db.booking.update({ where: { id: f.booking.id }, data: { status: 'COMPLETED' } }),
@@ -965,13 +967,13 @@ test(
                 { amount: 0.01, paymentMethod: 'UPI', idempotencyKey: randomUUID() },
                 f.adminActor.id,
               ),
-              /exceeds/,
+              report.reconciliation.status === 'REVIEW_REQUIRED' ? /reconciliation.*review/i : /exceeds/,
             );
           }
           const f = await fixture();
           let checkedLodge;
           const finance = new LodgeCommissionFinanceService(
-            {},
+            { create: async () => {} },
             {
               isAdmin: () => false,
               assertCanManageLodge: async (_user, id) => {
@@ -1014,6 +1016,7 @@ test(
           await finance.createSettlement(
             f.booking.lodgeId,
             {
+                idempotencyKey: randomUUID(),
               amount: 200.11,
               paymentMethod: 'BANK_TRANSFER',
               reference: 'test-prior-commission-receipt',
@@ -1126,6 +1129,7 @@ test(
           await finance.createSettlement(
             f.booking.lodgeId,
             {
+                idempotencyKey: randomUUID(),
               amount: 10,
               paymentMethod: 'CASH',
               reference: 'test-cash-commission-receipt',
@@ -1142,7 +1146,9 @@ test(
             }),
             1,
           );
-          assert.equal(Number((await finance.getReport(f.booking.lodgeId)).summary.outstanding), 0);
+          const report = await finance.getReport(f.booking.lodgeId);
+          assert.equal(Number(report.summary.outstanding), 0);
+          assert.equal(report.reconciliation.status, 'REVIEW_REQUIRED');
           assert.equal(
             Number(
               (
@@ -1158,6 +1164,7 @@ test(
             finance.createSettlement(
               f.booking.lodgeId,
               {
+                idempotencyKey: randomUUID(),
                 amount: 1,
                 paymentMethod: 'BANK_TRANSFER',
                 reference: 'test-receipt-after-cancellation',
@@ -1165,7 +1172,7 @@ test(
               },
               f.adminActor.id,
             ),
-            /exceeds/,
+            /reconciliation.*review/i,
           );
         },
       );

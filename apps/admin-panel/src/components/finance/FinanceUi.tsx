@@ -1,7 +1,7 @@
 'use client';
 
 import type { LodgeCommissionFinanceReport } from '@tuljai/types';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 type Transaction = LodgeCommissionFinanceReport['transactions'][number];
@@ -233,6 +233,7 @@ export function RuleSummary({ setting }: { setting: Setting }) {
 }
 
 export interface SettlementFormValues {
+  idempotencyKey: string;
   amount: number;
   notes?: string;
   paymentMethod: string;
@@ -251,6 +252,7 @@ export function SettlementForm({
   maxAmount?: number;
   requireEvidence?: boolean;
 }) {
+  const attempt = useRef<{ fingerprint: string; key: string } | null>(null);
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('BANK_TRANSFER');
   const [reference, setReference] = useState('');
@@ -278,15 +280,19 @@ export function SettlementForm({
       return;
     }
     setProblem('');
+    const fingerprint = JSON.stringify({ numeric, method, reference, notes });
+    if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
     setBusy(true);
     try {
       const saved = await onSubmit({
+        idempotencyKey: attempt.current.key,
         amount: numeric,
         notes: notes || undefined,
         paymentMethod: method,
         reference: reference || undefined,
       });
       if (saved) {
+        attempt.current = null;
         setAmount('');
         setReference('');
         setNotes('');

@@ -2,12 +2,14 @@ import type {
   CommissionPaymentDetail,
   CommissionPaymentRecord,
   OwnerFinancePage,
+  OwnerFinanceSummary,
   RevenueSettlementDetail,
 } from '@tuljai/types';
 
 import { apiClient } from '../../../api/client';
 
 export interface FinanceFilters {
+  receivableOnly?: boolean;
   startDate?: string;
   endDate?: string;
   day?: string;
@@ -42,7 +44,7 @@ export const commissionDetail = (id: string) =>
 export const cancelCommissionCheckout = (id: string) =>
   apiClient.post<CommissionPaymentDetail>(`/owner/commission/payments/${id}/cancelled`, {});
 export const ownerFinanceSummary = (id: string) =>
-  apiClient.get<OwnerFinancePage>(`/owner/lodges/${id}/finance/summary`);
+  apiClient.get<OwnerFinanceSummary>(`/owner/lodges/${id}/finance/summary`);
 export const revenueSettlement = (id: string, settlementId: string, page = 1, limit = 30) =>
   apiClient.get<RevenueSettlementDetail>(
     `/owner/lodges/${id}/finance/settlements/${settlementId}`,

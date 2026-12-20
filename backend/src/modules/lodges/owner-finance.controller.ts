@@ -10,8 +10,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '@tuljai/types';
-import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -23,6 +23,10 @@ import { financeExport } from './finance-export';
 import { OwnerFinanceService } from './owner-finance.service';
 
 export class FinanceQuery {
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => value === true || value === 'true' ? true : value === false || value === 'false' ? false : value)
+  @IsBoolean()
+  receivableOnly?: boolean;
   @IsOptional() @IsString() @MaxLength(10) startDate?: string;
   @IsOptional() @IsString() @MaxLength(10) endDate?: string;
   @IsOptional() @IsString() @MaxLength(10) day?: string;
@@ -350,7 +354,7 @@ export class OwnerFinanceController {
         lodgeName = '';
       do {
         const result = await this.finance.owner(id, user, { ...q, page: datePage, limit: 500 });
-        dateCount = result.totalItems;
+        dateCount = result.dayTotalItems ?? result.totalItems;
         lodgeName = result.lodgeName;
         bookings = result.summary.bookings;
         revenue = result.summary.revenue;
@@ -377,7 +381,7 @@ export class OwnerFinanceController {
       lodge = '';
     do {
       const result = await this.finance.owner(id, user, { ...q, day: 'export', page, limit: 500 });
-      total = result.summary.bookings;
+      total = result.totalItems;
       lodge = result.lodgeName;
       rows.push(
         ...result.bookings.map((b) => [

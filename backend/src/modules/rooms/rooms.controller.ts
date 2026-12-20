@@ -1,10 +1,22 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import type { AuthenticatedUser, ManualBookingBlock, Room, RoomType } from '@tuljai/types';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { BookingAvailabilityQueryDto } from '../bookings/dto/booking.dto';
 
 import {
   CreateRoomDto,
@@ -23,6 +35,17 @@ export class RoomsController {
     private readonly roomsService: RoomsService,
     private readonly roomTypesAdminService: RoomTypesAdminService,
   ) {}
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER', 'ADMIN')
+  @Get('owner/lodges/:lodgeId/protected-bookings')
+  public protectedBookings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('lodgeId', ParseUUIDPipe) id: string,
+    @Query() query: BookingAvailabilityQueryDto,
+  ) {
+    return this.roomsService.protectedBookings(id, query.checkInDate, query.checkOutDate, user);
+  }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER', 'ADMIN')

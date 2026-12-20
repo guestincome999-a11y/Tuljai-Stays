@@ -18,6 +18,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 
 import { allocateCommissionFIFO } from './commission-allocation';
+import { LodgeCommissionFinanceService } from './commission-finance.service';
 import { LodgeAccessService } from './lodge-access.service';
 
 // Online commission is collected through revenue offsets, never charged again at checkout.
@@ -49,6 +50,7 @@ export class CommissionPaymentService {
     private readonly prisma: PrismaService,
     private readonly access: LodgeAccessService,
     private readonly gateway: RazorpayProvider,
+    private readonly finance: LodgeCommissionFinanceService,
   ) {}
 
   public async detail(id: string, user?: AuthenticatedUser): Promise<CommissionPaymentDetail> {
@@ -68,10 +70,11 @@ export class CommissionPaymentService {
   }
 
   private async lockLodge(tx: Prisma.TransactionClient, lodgeId: string) {
-    // Match cancellation/revenue settlement lock ordering: booking, lodge, ledger.
+    // Share the finance writer lock before booking/ledger rows.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${lodgeId}`}::text,0))::text`;
     await tx.$queryRaw`SELECT b.id FROM bookings b JOIN lodge_commission_ledger l ON l.booking_id=b.id
       WHERE l.lodge_id=${lodgeId}::uuid ORDER BY b.id FOR UPDATE OF b`;
-    await tx.$queryRaw`SELECT id FROM lodges WHERE id=${lodgeId}::uuid FOR UPDATE`;
+
   }
 
   public async create(
@@ -128,6 +131,7 @@ export class CommissionPaymentService {
         await tx.$executeRaw`UPDATE commission_payments SET status='PENDING' WHERE id=${active[0].id}::uuid AND status IN ('FAILED','CANCELLED')`;
         return active[0].id;
       }
+      await this.finance.assertReconciled(tx, lodgeId);
       const items = await tx.$queryRaw<{ id: string; paise: number }[]>(Prisma.sql`
         SELECT l.id, (${dueCommission}*100)::integer AS paise FROM lodge_commission_ledger l JOIN bookings b ON b.id=l.booking_id
         WHERE l.lodge_id=${lodgeId}::uuid AND l.status='OUTSTANDING' AND b.deleted_at IS NULL

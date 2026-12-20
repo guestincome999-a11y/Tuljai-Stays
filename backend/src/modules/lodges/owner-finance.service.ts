@@ -10,12 +10,13 @@ import type {
 
 import { PrismaService } from '../prisma/prisma.service';
 
+import { LodgeCommissionFinanceService } from './commission-finance.service';
 import {
   commissionPaymentSelect,
   dueCommission,
   offlineCommission,
-  onlineCommission,
 } from './commission-payment.service';
+import { FinancialQueryDto } from './dto/financial-query.dto';
 import { LodgeAccessService } from './lodge-access.service';
 import type { FinanceQuery } from './owner-finance.controller';
 
@@ -45,6 +46,7 @@ export class OwnerFinanceService {
   public constructor(
     private readonly prisma: PrismaService,
     private readonly access: LodgeAccessService,
+    private readonly ledger: LodgeCommissionFinanceService,
   ) {}
 
   public async ownerPayments(lodgeId: string, user: AuthenticatedUser, page = 1, limit = 30) {
@@ -114,95 +116,46 @@ export class OwnerFinanceService {
     summaryOnly = false,
   ): Promise<OwnerFinancePage> {
     await this.access.assertCanManageLodge(user, lodgeId);
-    const { start, end } = financeRange(query);
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 30;
-    const where = Prisma.sql`b.lodge_id=${lodgeId}::uuid AND b.deleted_at IS NULL AND b.created_at>=${start} AND b.created_at<${end}`;
-    // Existing eligibility function remains authoritative; cancelled/failed amounts never become revenue.
-    const eligible = Prisma.sql`public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text)`;
-    const revenue = Prisma.sql`CASE WHEN ${eligible} THEN COALESCE(b.total_amount,0) ELSE 0 END`;
-    const commission = Prisma.sql`CASE WHEN ${eligible} AND l.status<>'VOIDED' THEN l.commission_amount ELSE 0 END`;
-    const [lodge, days, summary, bookings, balance, payments, settlements, paymentCounts] =
-      await Promise.all([
-        this.prisma.lodge.findUniqueOrThrow({ where: { id: lodgeId }, select: { name: true } }),
-        summaryOnly
-          ? Promise.resolve([])
-          : this.prisma.$queryRaw<
-              OwnerFinancePage['days']
-            >(Prisma.sql`SELECT to_char(b.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD') AS date,
-        COUNT(*)::integer AS bookings, SUM(${revenue})::text AS revenue, COALESCE(SUM(${commission}),0)::text AS commission
-        FROM bookings b LEFT JOIN lodge_commission_ledger l ON l.booking_id=b.id WHERE ${where}
-        GROUP BY date ORDER BY date DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}`),
-        this.prisma.$queryRaw<
-          OwnerFinancePage['summary'][]
-        >(Prisma.sql`SELECT COUNT(*)::integer AS bookings, COALESCE(SUM(${revenue}),0)::text AS revenue,
-        COALESCE(SUM(${commission}),0)::text AS commission,
-        COALESCE(SUM((SELECT COALESCE(SUM(pc.amount),0) FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.status='PAID' AND pc.method='ONLINE')) FILTER (WHERE ${eligible}),0)::text AS "onlineReceived",
-        COALESCE(SUM((SELECT COALESCE(SUM(pc.amount),0) FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.status='PAID' AND pc.method<>'ONLINE')) FILTER (WHERE ${eligible}),0)::text AS "offlineReceived"
-        FROM bookings b LEFT JOIN lodge_commission_ledger l ON l.booking_id=b.id WHERE ${where}`),
-        summaryOnly
-          ? Promise.resolve([])
-          : this.prisma.$queryRaw<
-              OwnerFinancePage['bookings']
-            >(Prisma.sql`SELECT b.id, b.booking_code AS "bookingCode", b.guest_name AS "guestName",
-        to_char(b.created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt", b.payment_status::text AS "paymentStatus", b.status::text,
-        COALESCE(b.total_amount,0)::text AS amount, (${revenue})::text AS revenue, COALESCE(${commission},0)::text AS commission,
-        (CASE WHEN ${eligible} THEN COALESCE((SELECT SUM(pc.amount) FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.status='PAID'),0) ELSE 0 END)::text AS "receivedAmount",
-        COALESCE(l.commission_rate_percent,0)::text AS rate,
-        (SELECT COALESCE(p.thumbnail_url,p.file_url) FROM lodge_photos p WHERE p.lodge_id=b.lodge_id AND p.deleted_at IS NULL AND p.approval_status='APPROVED'
-          ORDER BY (p.room_id=b.room_id) DESC NULLS LAST,p.is_cover DESC,p.sort_order LIMIT 1) AS thumbnail
-        FROM bookings b LEFT JOIN lodge_commission_ledger l ON l.booking_id=b.id WHERE ${where} ORDER BY b.created_at DESC,b.id LIMIT ${limit} OFFSET ${(page - 1) * limit}`),
-        this.prisma.$queryRaw<OwnerFinancePage['balance'][]>(Prisma.sql`SELECT
-        COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission}),0)::text AS payable,
-        COUNT(*) FILTER (WHERE ${offlineCommission} AND ${dueCommission}>0)::integer AS bookings,
-        COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission} AND l.eligible_at<date_trunc('month',now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'),0)::text AS "previousBalance",
-        to_char(now() AT TIME ZONE 'Asia/Kolkata','Mon YYYY') AS period,
-        (SELECT COALESCE(SUM(commission_deducted),0)::text FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid) AS deducted,
-        (SELECT COALESCE(SUM(amount),0)::text FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS paid,
-        (SELECT to_char(MAX(settled_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS "lastPaymentAt",
-        (SELECT COALESCE(SUM(amount),0)::text FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid) AS "ownerReceived",
-        GREATEST((SELECT COALESCE(SUM(pc.amount),0) FROM payment_collections pc JOIN bookings rb ON rb.id=pc.booking_id
-          WHERE rb.lodge_id=${lodgeId}::uuid AND rb.deleted_at IS NULL AND public.tuljai_commission_is_eligible(rb.status::text,rb.payment_status::text) AND pc.method='ONLINE' AND pc.status='PAID')
-          - COALESCE(SUM(${dueCommission}) FILTER (WHERE ${onlineCommission}),0)
-          - (SELECT COALESCE(SUM(amount+commission_deducted),0) FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid),0)::text AS "ownerPayable"
-        FROM lodge_commission_ledger l JOIN bookings b ON b.id=l.booking_id WHERE l.lodge_id=${lodgeId}::uuid AND l.status<>'VOIDED'
-          AND b.deleted_at IS NULL AND public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text)`),
-        summaryOnly
-          ? Promise.resolve([])
-          : this.prisma.$queryRaw<CommissionPaymentRecord[]>(
-              Prisma.sql`${commissionPaymentSelect} WHERE p.lodge_id=${lodgeId}::uuid ORDER BY p.created_at DESC LIMIT 30`,
-            ),
-        summaryOnly
-          ? Promise.resolve([])
-          : this.prisma.$queryRaw<
-              OwnerFinancePage['settlements']
-            >(Prisma.sql`SELECT id, amount::text,reference,to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",commission_deducted::text AS "commissionDeducted"
-        FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid AND settled_at>=${start} AND settled_at<${end} ORDER BY settled_at DESC LIMIT 30`),
-        summaryOnly
-          ? Promise.resolve([{ count: 0 }])
-          : this.prisma.$queryRaw<
-              { count: number }[]
-            >`SELECT COUNT(*)::integer AS count FROM commission_payments WHERE lodge_id=${lodgeId}::uuid`,
-      ]);
-    const count =
-      query.day || summaryOnly
-        ? summary[0]!.bookings
-        : await this.prisma
-            .$queryRaw<{ count: number }[]>(
-              Prisma.sql`SELECT COUNT(DISTINCT (b.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date)::integer AS count FROM bookings b WHERE ${where}`,
-            )
-            .then((r) => r[0]!.count);
+    financeRange(query);
+    const filters = Object.assign(new FinancialQueryDto(), {
+      startDate: query.startDate, endDate: query.endDate,
+      day: query.day === 'export' ? undefined : query.day,
+      page: query.page ?? 1, limit: query.limit ?? 30,
+      receivableOnly: query.receivableOnly ?? false,
+    });
+    const [report, collectible, paymentPage] = await Promise.all([
+      summaryOnly
+        ? this.ledger.ownerSummary(lodgeId, user).then((summary) => ({
+            ...summary, days: [], bookings: [], payments: [], settlements: [],
+            paymentTotalItems: 0, totalItems: summary.summary.bookings, page: filters.page,
+          }))
+        : this.ledger.ownerFinance(lodgeId, filters, user),
+      this.prisma.$queryRaw<{ payable: string; bookings: number; previousBalance: string; paid: string; lastPaymentAt: string | null }[]>(Prisma.sql`
+        SELECT COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission}),0)::text AS payable,
+          COUNT(*) FILTER (WHERE ${offlineCommission} AND ${dueCommission}>0)::integer AS bookings,
+          COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission} AND l.eligible_at<date_trunc('month',now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'),0)::text AS "previousBalance",
+          (SELECT COALESCE(SUM(amount),0)::text FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS paid,
+          (SELECT to_char(MAX(settled_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS "lastPaymentAt"
+        FROM lodge_commission_ledger l JOIN bookings b ON b.id=l.booking_id
+        WHERE l.lodge_id=${lodgeId}::uuid AND l.status<>'VOIDED' AND b.deleted_at IS NULL
+          AND public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text)
+      `),
+      summaryOnly ? Promise.resolve({ items: [], totalItems: 0 }) : this.ownerPayments(lodgeId, user),
+    ]);
+    const details: OwnerFinancePage = report;
+    // Keep the existing gateway checkout limited to lodge-collected commission.
+    // Pending includes online commission awaiting a revenue deduction as well.
     return {
-      lodgeName: lodge.name,
-      days,
-      bookings,
-      summary: summary[0]!,
-      balance: balance[0]!,
-      payments,
-      paymentTotalItems: paymentCounts[0]!.count,
-      settlements,
-      page,
-      totalItems: count,
+      ...details,
+      commissionCheckoutAvailable: true,
+      balance: {
+        ...details.balance,
+        pending: details.balance.payable,
+        ...collectible[0]!,
+        collectionPeriod: 'All dates',
+      },
+      payments: paymentPage.items,
+      paymentTotalItems: paymentPage.totalItems,
     };
   }
 

@@ -1,0 +1,671 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+
+const require = createRequire(import.meta.url);
+require('ts-node').register({
+  project: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+  transpileOnly: true,
+});
+const { PrismaPg } = require('@prisma/adapter-pg');
+const { PrismaClient } = require('@prisma/client');
+
+const {
+  BookingAvailabilityService,
+} = require('../src/modules/bookings/booking-availability.service.ts');
+const {
+  LodgeCommissionFinanceService,
+} = require('../src/modules/lodges/commission-finance.service.ts');
+const { FinancialQueryDto } = require('../src/modules/lodges/dto/financial-query.dto.ts');
+const { paise, rupees } = require('../src/modules/lodges/finance-money.ts');
+const { LodgeAccessService } = require('../src/modules/lodges/lodge-access.service.ts');
+const { RoomsService } = require('../src/modules/rooms/rooms.service.ts');
+const { AuditLogService } = require('../src/shared/audit/audit-log.service.ts');
+
+test('money conversion has exact minor units', () => {
+  assert.equal(paise('1000000000.01'), 100000000001n);
+  assert.equal(rupees(100000000001n), '1000000000.01');
+  assert.throws(() => paise('1.001'));
+});
+
+test(
+  'migrations and authoritative financial services on isolated PostgreSQL WASM',
+  { timeout: 180000 },
+  async (t) => {
+    const pg = await PGlite.create();
+    const server = new PGLiteSocketServer({
+      db: pg,
+      host: '127.0.0.1',
+      port: 0,
+      maxConnections: 1,
+    });
+    let db;
+    try {
+      const root = new URL('../prisma/migrations/', import.meta.url);
+      for (const dir of readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+        // Known historical fixture requirements, shared with booking-integration.test.mjs.
+        if (dir.name === '20260821123000_add_review_owner_responses') continue;
+        if (dir.name === '20260819090000_sync_online_payment_setting')
+          await pg.exec(
+            "INSERT INTO system_settings(id,key,value,updated_at) VALUES(gen_random_uuid(),'enable_online_payments','false'::jsonb,CURRENT_TIMESTAMP)",
+          );
+        try {
+          await pg.exec(readFileSync(new URL(`${dir.name}/migration.sql`, root), 'utf8'));
+        } catch (error) {
+          throw new Error(`Migration ${dir.name}: ${error.message}`, { cause: error });
+        }
+      }
+      await server.start();
+      db = new PrismaClient({
+        adapter: new PrismaPg({
+          connectionString: `postgresql://postgres:postgres@${server.getServerConn()}/postgres`,
+          max: 1,
+        }),
+      });
+      const audit = new AuditLogService(db);
+      const access = new LodgeAccessService(db);
+      const finance = new LodgeCommissionFinanceService(audit, access, db);
+      const notifications = new Proxy({}, { get: () => async () => undefined });
+      const rooms = new RoomsService(
+        audit,
+        new BookingAvailabilityService(db),
+        { invalidate() {} },
+        access,
+        notifications,
+        db,
+        { publishToRole() {}, publishToLodge() {} },
+      );
+      async function fixture({ amount = '1000.00', rate = 10, method = 'ONLINE' } = {}) {
+        const owner = await db.user.create({ data: {} });
+        const admin = await db.user.create({ data: {} });
+        const pilgrim = await db.user.create({ data: {} });
+        const city = await db.city.create({
+          data: { name: 'Ledger test', slug: randomUUID(), state: 'MH', country: 'IN' },
+        });
+        const lodge = await db.lodge.create({
+          data: {
+            name: 'Ledger test lodge',
+            slug: randomUUID(),
+            cityId: city.id,
+            propertyType: 'LODGE',
+            primaryPhone: '+919999999999',
+            status: 'VERIFIED',
+            verificationStatus: 'VERIFIED',
+          },
+        });
+        await db.lodgeOwner.create({
+          data: {
+            lodgeId: lodge.id,
+            userId: owner.id,
+            ownerName: 'Test owner',
+            ownerPhone: '+919999999999',
+          },
+        });
+        const type = await db.roomType.create({
+          data: {
+            lodgeId: lodge.id,
+            name: 'Test room',
+            slug: randomUUID(),
+            basePrice: amount,
+            capacityAdults: 2,
+            capacityChildren: 0,
+            totalRooms: 1,
+          },
+        });
+        const room = await db.room.create({
+          data: { lodgeId: lodge.id, roomTypeId: type.id, roomNumber: '1' },
+        });
+        await db.$executeRaw`INSERT INTO lodge_commission_settings(lodge_id,commission_enabled,commission_rate_percent,effective_from) VALUES(${lodge.id}::uuid,true,${rate},CURRENT_TIMESTAMP-interval '1 day')`;
+        const booking = await db.booking.create({
+          data: {
+            bookingCode: randomUUID(),
+            pilgrimUserId: pilgrim.id,
+            lodgeId: lodge.id,
+            roomTypeId: type.id,
+            roomId: room.id,
+            cityId: city.id,
+            status: method === 'ONLINE' ? 'ACCEPTED' : 'CHECKED_IN',
+            paymentStatus: method === 'ONLINE' ? 'FULLY_PAID' : 'PAY_AT_LODGE',
+            guestName: 'Synthetic guest',
+            guestPhone: '+919999999999',
+            numberOfAdults: 1,
+            numberOfChildren: 0,
+            totalGuests: 1,
+            totalAmount: amount,
+            checkInDate: new Date('2099-01-01'),
+            checkOutDate: new Date('2099-01-03'),
+          },
+        });
+        const collection = await db.paymentCollection.create({
+          data: {
+            bookingId: booking.id,
+            method,
+            provider: method === 'ONLINE' ? 'RAZORPAY' : null,
+            amount,
+            status: 'PAID',
+            providerPaymentId: method === 'ONLINE' ? `pay_${randomUUID()}` : null,
+            paidAt: new Date(),
+          },
+        });
+        return {
+          owner: { id: owner.id, roles: ['OWNER'] },
+          admin: { id: admin.id, roles: ['ADMIN'] },
+          lodge,
+          type,
+          room,
+          booking,
+          collection,
+        };
+      }
+      const query = () => new FinancialQueryDto();
+      const report = (f) => finance.financialPage({ ...query(), lodgeId: f.lodge.id }, f.admin);
+      await t.test(
+        'receivable count and booking list track partial and completed settlements',
+        async () => {
+          const f = await fixture();
+          const filters = { ...query(), receivableOnly: true };
+          const before = await finance.ownerFinance(f.lodge.id, filters, f.owner);
+          assert.equal(before.balance.ownerPayable, '900.00');
+          assert.equal(before.balance.receivableBookings, 1);
+          assert.equal(before.totalItems, 1);
+          assert.equal(before.bookings[0].payableAmount, '900.00');
+          await finance.createRevenueSettlement(
+            f.lodge.id,
+            { amount: 400, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            f.admin.id,
+          );
+          const partial = await finance.ownerFinance(f.lodge.id, filters, f.owner);
+          assert.equal(partial.balance.ownerPayable, '500.00');
+          assert.equal(partial.balance.receivableBookings, 1);
+          assert.equal(partial.bookings[0].payableAmount, '500.00');
+          assert.equal(partial.bookings[0].settledAmount, '400.00');
+          assert.equal(partial.days[0].revenue, '500.00');
+          await finance.createRevenueSettlement(
+            f.lodge.id,
+            { amount: 500, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            f.admin.id,
+          );
+          const complete = await finance.ownerFinance(f.lodge.id, filters, f.owner);
+          assert.equal(complete.balance.ownerPayable, '0.00');
+          assert.equal(complete.balance.receivableBookings, 0);
+          assert.equal(complete.totalItems, 0);
+          assert.deepEqual(complete.bookings, []);
+          assert.deepEqual(complete.days, []);
+          assert.equal(
+            complete.summary.bookings,
+            1,
+            'Historical bookings are retained independently of receivables',
+          );
+        },
+      );
+      await t.test(
+        'owner/admin equality, booking gross and commission, and clean reconciliation',
+        async () => {
+          const f = await fixture();
+          const a = await report(f);
+          const o = await finance.ownerFinance(f.lodge.id, query(), f.owner);
+          const compact = await finance.ownerSummary(f.lodge.id, f.owner);
+          assert.equal(a.summary.payable, '900.00');
+          assert.equal(a.summary.pending, '100.00');
+          assert.equal(a.summary.deducted, '0.00');
+          assert.equal(a.summary.payable, o.balance.ownerPayable);
+          assert.equal(a.summary.payable, compact.balance.ownerPayable);
+          assert.equal(a.items[0].gross, '1000.00');
+          assert.equal(a.items[0].commission, '100.00');
+          assert.equal(a.reconciliation.status, 'VERIFIED');
+          assert.equal(a.items[0].entries.length, 2);
+        },
+      );
+      await t.test(
+        'duplicate payment callbacks journal only one capture and one commission',
+        async () => {
+          const f = await fixture();
+          await db.paymentCollection.update({
+            where: { id: f.collection.id },
+            data: { status: 'PAID' },
+          });
+          await db.paymentCollection.update({
+            where: { id: f.collection.id },
+            data: { status: 'PAID' },
+          });
+          const a = await report(f);
+          assert.equal(a.summary.payable, '900.00');
+          assert.equal(a.items[0].entries.length, 2);
+        },
+      );
+      await t.test(
+        'duplicate settlement retry, per-booking allocation, pending and deducted totals',
+        async () => {
+          const f = await fixture();
+          const dto = {
+            amount: 400,
+            paymentMethod: 'BANK_TRANSFER',
+            reference: 'test-transfer',
+            idempotencyKey: randomUUID(),
+          };
+          await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
+          await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
+          const a = await report(f);
+          assert.equal(a.summary.payable, '500.00');
+          assert.equal(a.summary.pending, '0.00');
+          assert.equal(a.summary.deducted, '100.00');
+          assert.equal(a.summary.settled, '400.00');
+          assert.equal(a.items[0].settlementReferences.length, 1);
+          const detail = await finance.revenueSettlementDetail(
+            f.lodge.id,
+            a.items[0].settlementReferences[0].id,
+            query(),
+            f.owner,
+          );
+          assert.equal(detail.amount, '400.00');
+          assert.equal(detail.bookings[0].bookingId, f.booking.id);
+          assert.equal(a.reconciliation.status, 'VERIFIED');
+          await assert.rejects(
+            () => finance.createRevenueSettlement(f.lodge.id, { ...dto, amount: 401 }, f.admin.id),
+            /different details/,
+          );
+          await assert.rejects(
+            () =>
+              finance.createRevenueSettlement(
+                f.lodge.id,
+                { ...dto, idempotencyKey: randomUUID(), amount: 501 },
+                f.admin.id,
+              ),
+            /exceeds/,
+          );
+        },
+      );
+      await t.test('partial refund retains original capture and is idempotent', async () => {
+        const f = await fixture();
+        const r = await db.bookingRefund.create({
+          data: {
+            bookingId: f.booking.id,
+            collectionId: f.collection.id,
+            reference: randomUUID(),
+            amount: 20000,
+            status: 'PROCESSED',
+            reason: 'test',
+            processedAt: new Date(),
+          },
+        });
+        await db.bookingRefund.update({ where: { id: r.id }, data: { status: 'PROCESSED' } });
+        const a = await report(f);
+        assert.equal(a.summary.refunds, '200.00');
+        assert.equal(a.summary.payable, '700.00');
+        assert.equal(a.items[0].entries.filter((e) => e.kind === 'REFUND').length, 1);
+        assert.ok(a.items[0].entries.find((e) => e.kind === 'REFUND').originalEntryId);
+      });
+      await t.test(
+        'cancellation before settlement reverses commission and holds unrefunded funds',
+        async () => {
+          const f = await fixture();
+          await db.booking.update({ where: { id: f.booking.id }, data: { status: 'CANCELLED' } });
+          const a = await report(f);
+          assert.equal(a.summary.payable, '0.00');
+          assert.equal(a.summary.pending, '0.00');
+          assert.equal(a.summary.commission, '0.00');
+          assert.equal(a.items[0].reversals, '100.00');
+        },
+      );
+      await t.test(
+        'full refund after settlement preserves payout and exposes recovery',
+        async () => {
+          const f = await fixture();
+          await finance.createRevenueSettlement(
+            f.lodge.id,
+            { amount: 900, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            f.admin.id,
+          );
+          await db.booking.update({ where: { id: f.booking.id }, data: { status: 'CANCELLED' } });
+          await db.bookingRefund.create({
+            data: {
+              bookingId: f.booking.id,
+              collectionId: f.collection.id,
+              reference: randomUUID(),
+              amount: 100000,
+              status: 'PROCESSED',
+              reason: 'test',
+            },
+          });
+          await db.paymentCollection.update({
+            where: { id: f.collection.id },
+            data: { status: 'REFUNDED' },
+          });
+          const a = await report(f);
+          assert.equal(a.summary.payable, '-900.00');
+          assert.equal(a.summary.recovery, '900.00');
+          assert.equal(a.summary.refunds, '1000.00');
+          assert.ok(a.reconciliation.issues.some((i) => i.code === 'RECOVERY_REQUIRED'));
+          await assert.rejects(
+            () =>
+              finance.createRevenueSettlement(
+                f.lodge.id,
+                { amount: 1, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+                f.admin.id,
+              ),
+            /review/,
+          );
+        },
+      );
+      await t.test('ownership enforced before querying another lodge', async () => {
+        const f = await fixture(),
+          other = await fixture();
+        await assert.rejects(
+          () => finance.ownerFinance(other.lodge.id, query(), f.owner),
+          /assigned lodges/,
+        );
+        await assert.rejects(
+          () => rooms.protectedBookings(other.lodge.id, '2099-01-01', '2099-01-03', f.owner),
+          /assigned lodges/,
+        );
+      });
+      await t.test('historical rule and immutable entries cannot be overwritten', async () => {
+        const f = await fixture();
+        await db.$executeRaw`UPDATE lodge_commission_settings SET commission_rate_percent=20 WHERE lodge_id=${f.lodge.id}::uuid`;
+        const a = await report(f);
+        assert.equal(a.items[0].commission, '100.00');
+        assert.equal(a.items[0].commissionRate, '10.00');
+        await assert.rejects(
+          () =>
+            pg.query(
+              'UPDATE lodge_financial_entries SET amount_paise=1 WHERE booking_id=$1::uuid',
+              [f.booking.id],
+            ),
+          /immutable/,
+        );
+        await assert.rejects(
+          () =>
+            pg.query(
+              'UPDATE lodge_commission_ledger SET commission_amount=1 WHERE booking_id=$1::uuid',
+              [f.booking.id],
+            ),
+          /snapshots/,
+        );
+      });
+      await t.test(
+        'confirmed reservations have read-only identity and block inventory changes',
+        async () => {
+          const f = await fixture();
+          const bookings = await rooms.protectedBookings(
+            f.lodge.id,
+            '2099-01-01',
+            '2099-01-03',
+            f.owner,
+          );
+          assert.equal(bookings[0].id, f.booking.id);
+          assert.equal(bookings[0].source, 'TULJAI_STAYS');
+          assert.equal(bookings[0].readOnly, true);
+          await assert.rejects(
+            () => rooms.updateRoomStatus(f.room.id, { status: 'BLOCKED' }, f.owner),
+            /committed/,
+          );
+          await assert.rejects(
+            () => rooms.updateRoom(f.room.id, { isActive: false }, f.owner),
+            /committed/,
+          );
+          await assert.rejects(
+            () => rooms.updateRoomType(f.type.id, { totalRooms: 0 }, f.owner),
+            /committed/,
+          );
+          await assert.rejects(() => rooms.deleteManualBooking(f.booking.id, f.owner), /not found/);
+          const saved = await db.booking.findUnique({ where: { id: f.booking.id } });
+          assert.equal(saved.status, 'ACCEPTED');
+          assert.equal(saved.roomId, f.room.id);
+        },
+      );
+      await t.test('linked adjustments are idempotent, scoped, audited and immutable', async () => {
+        const f = await fixture(),
+          other = await fixture();
+        const a = await report(f);
+        const dto = {
+          originalEntryId: a.items[0].entries[0].id,
+          idempotencyKey: randomUUID(),
+          direction: 'DEBIT',
+          amountPaise: 1234,
+          reason: 'Verified support adjustment',
+          reference: 'support-test',
+        };
+        const first = await finance.createAdjustment(f.booking.id, dto, f.admin);
+        const repeat = await finance.createAdjustment(f.booking.id, dto, f.admin);
+        assert.equal(first.id, repeat.id);
+        assert.equal((await report(f)).summary.payable, '887.66');
+        assert.equal((await report(f)).summary.adjustments, '12.34');
+        await assert.rejects(
+          () =>
+            finance.createAdjustment(
+              f.booking.id,
+              { ...dto, idempotencyKey: randomUUID() },
+              f.owner,
+            ),
+          /Administrator/,
+        );
+        await assert.rejects(
+          () =>
+            finance.createAdjustment(
+              other.booking.id,
+              { ...dto, idempotencyKey: randomUUID() },
+              other.admin,
+            ),
+          /does not belong/,
+        );
+        await assert.rejects(
+          () => pg.query('DELETE FROM lodge_financial_adjustments WHERE id=$1::uuid', [first.id]),
+          /immutable/,
+        );
+        const count = await db.auditLog.count({
+          where: { entityId: first.id, action: 'LODGE_FINANCIAL_ADJUSTMENT_CREATED' },
+        });
+        assert.equal(count, 1);
+      });
+      await t.test('duplicate commission receipts cannot be collected twice', async () => {
+        const f = await fixture();
+        const dto = {
+          amount: 50,
+          paymentMethod: 'BANK_TRANSFER',
+          reference: 'commission-test',
+          notes: 'Verified synthetic commission receipt',
+          idempotencyKey: randomUUID(),
+        };
+        await finance.createSettlement(f.lodge.id, dto, f.admin.id);
+        await finance.createSettlement(f.lodge.id, dto, f.admin.id);
+        const a = await report(f);
+        assert.equal(a.summary.pending, '50.00');
+        assert.equal(a.summary.deducted, '50.00');
+        assert.equal(a.summary.payable, '950.00');
+      });
+      await t.test('raw inventory writes cannot block or overwrite a confirmed room', async () => {
+        const f = await fixture();
+        await assert.rejects(
+          () => pg.query('UPDATE rooms SET is_active=false WHERE id=$1::uuid', [f.room.id]),
+          /committed/,
+        );
+        await assert.rejects(
+          () =>
+            pg.query(
+              "INSERT INTO room_availability(id,room_id,date,status,updated_at) VALUES(gen_random_uuid(),$1::uuid,'2099-01-01','RESERVED',CURRENT_TIMESTAMP)",
+              [f.room.id],
+            ),
+          /committed/,
+        );
+      });
+      await t.test(
+        'missing source entries and mismatched source amounts are flagged without rewriting history',
+        async () => {
+          const f = await fixture();
+          await db.paymentCollection.update({
+            where: { id: f.collection.id },
+            data: { amount: '900.00' },
+          });
+          const a = await report(f);
+          assert.equal(a.items[0].gross, '1000.00');
+          assert.ok(a.reconciliation.issues.some((i) => i.code === 'PAYMENT_SOURCE_DRIFT'));
+        },
+      );
+      await t.test(
+        'legacy settlements retain real cash totals and require allocation review',
+        async () => {
+          const f = await fixture();
+          await db.$executeRaw`INSERT INTO lodge_revenue_settlements(lodge_id,amount,idempotency_key,payment_method) VALUES(${f.lodge.id}::uuid,200,${randomUUID()}::uuid,'BANK_TRANSFER')`;
+          const a = await report(f);
+          assert.equal(a.summary.payable, '700.00');
+          assert.equal(a.summary.settled, '200.00');
+          assert.ok(
+            a.reconciliation.issues.some((i) => i.code === 'UNALLOCATED_LEGACY_SETTLEMENT'),
+          );
+        },
+      );
+      await t.test(
+        'booking-period filtering uses IST and summaries include every page',
+        async () => {
+          const f = await fixture();
+          await db.booking.update({
+            where: { id: f.booking.id },
+            data: { createdAt: new Date('2026-12-18T20:00:00Z') },
+          });
+          const q = {
+            ...query(),
+            lodgeId: f.lodge.id,
+            startDate: '2026-12-19',
+            endDate: '2026-12-19',
+            limit: 1,
+          };
+          const a = await finance.financialPage(q, f.admin);
+          const o = await finance.ownerFinance(f.lodge.id, q, f.owner);
+          assert.equal(a.summary.payable, '900.00');
+          assert.equal(a.summary.payable, o.balance.ownerPayable);
+          assert.equal(new Date(a.items[0].createdAt).toISOString(), '2026-12-18T20:00:00.000Z');
+          const empty = await finance.financialPage(
+            { ...q, endDate: '2026-12-18', startDate: '2026-12-18' },
+            f.admin,
+          );
+          assert.equal(empty.totalItems, 0);
+        },
+      );
+      await t.test('pagination never truncates authoritative totals', async () => {
+        const f = await fixture();
+        const { id: ignored, ...copy } = f.booking;
+        assert.ok(ignored);
+        const second = await db.booking.create({
+          data: {
+            ...copy,
+            id: randomUUID(),
+            bookingCode: randomUUID(),
+            totalAmount: '2000.00',
+            checkInDate: new Date('2099-01-04'),
+            checkOutDate: new Date('2099-01-06'),
+          },
+        });
+        await db.paymentCollection.create({
+          data: {
+            bookingId: second.id,
+            method: 'ONLINE',
+            provider: 'RAZORPAY',
+            amount: '2000.00',
+            status: 'PAID',
+            providerPaymentId: `pay_${randomUUID()}`,
+            paidAt: new Date(),
+          },
+        });
+        const a = await finance.financialPage(
+          { ...query(), lodgeId: f.lodge.id, limit: 1 },
+          f.admin,
+        );
+        const b = await finance.financialPage(
+          { ...query(), lodgeId: f.lodge.id, limit: 1, page: 2 },
+          f.admin,
+        );
+        assert.equal(a.items.length, 1);
+        assert.equal(a.totalItems, 2);
+        assert.equal(a.summary.payable, '2700.00');
+        assert.equal(a.summary.payable, b.summary.payable);
+        assert.notEqual(a.items[0].bookingId, b.items[0].bookingId);
+      });
+      await t.test('lodge cash collections do not become platform-to-lodge payable', async () => {
+        const f = await fixture({ method: 'PAY_AT_LODGE' });
+        const a = await report(f);
+        assert.equal(a.summary.payable, '0.00');
+        assert.equal(a.summary.offlineReceived, '1000.00');
+        assert.equal(a.summary.pending, '100.00');
+        assert.equal(a.items[0].received, '1000.00');
+        assert.equal(a.reconciliation.status, 'VERIFIED');
+      });
+      await t.test('reversed commission receipts become a traceable lodge credit', async () => {
+        const f = await fixture({ method: 'PAY_AT_LODGE' });
+        await finance.createSettlement(
+          f.lodge.id,
+          { amount: 100, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID(), reference: 'TEST-CREDIT-RECEIPT', notes: 'Verified synthetic receipt' },
+          f.admin.id,
+        );
+        await db.booking.update({ where: { id: f.booking.id }, data: { status: 'CANCELLED' } });
+        const a = await report(f);
+        assert.equal(a.summary.pending, '0.00');
+        assert.equal(a.summary.payable, '100.00');
+        assert.equal(a.items[0].reversals, '100.00');
+      });
+      await t.test(
+        'adjustments cannot exceed their original transaction even with new idempotency keys',
+        async () => {
+          const f = await fixture();
+          const a = await report(f);
+          const original = a.items[0].entries.find((e) => e.kind === 'COMMISSION');
+          const dto = {
+            originalEntryId: original.id,
+            direction: 'DEBIT',
+            amountPaise: 7500,
+            reason: 'Verified original charge adjustment',
+            reference: 'adjustment-cap',
+            idempotencyKey: randomUUID(),
+          };
+          await finance.createAdjustment(f.booking.id, dto, f.admin);
+          await assert.rejects(
+            () =>
+              finance.createAdjustment(
+                f.booking.id,
+                { ...dto, idempotencyKey: randomUUID() },
+                f.admin,
+              ),
+            /exceeds/,
+          );
+        },
+      );
+      await t.test(
+        'database row security denies direct client access to financial and booking records',
+        async () => {
+          await pg.exec(
+            'CREATE ROLE finance_untrusted_test; GRANT USAGE ON SCHEMA public TO finance_untrusted_test; GRANT SELECT ON ALL TABLES IN SCHEMA public TO finance_untrusted_test; SET ROLE finance_untrusted_test',
+          );
+          try {
+            assert.equal(
+              (await pg.query('SELECT COUNT(*)::int AS total FROM lodge_financial_entries')).rows[0]
+                .total,
+              0,
+            );
+            assert.equal(
+              (await pg.query('SELECT COUNT(*)::int AS total FROM bookings')).rows[0].total,
+              0,
+            );
+            assert.equal(
+              (await pg.query('SELECT COUNT(*)::int AS total FROM lodge_booking_financials'))
+                .rows[0].total,
+              0,
+            );
+          } finally {
+            await pg.exec('RESET ROLE');
+          }
+        },
+      );
+    } finally {
+      if (db) await db.$disconnect();
+      await server.stop();
+      await pg.close();
+    }
+  },
+);

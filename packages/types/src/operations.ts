@@ -1,5 +1,6 @@
 import type { BookingStatus } from './booking';
 import type { ISODateTime, UUID } from './common';
+import type { LodgeFinancialPage } from './lodge-financials';
 
 export type ReviewStatus = 'PENDING' | 'PUBLISHED' | 'HIDDEN' | 'REJECTED' | 'REPORTED';
 export type ReviewReportReason = 'FAKE' | 'ABUSIVE' | 'MISLEADING' | 'SPAM' | 'OTHER';
@@ -296,6 +297,7 @@ export interface LodgeCommissionSettlement {
 }
 
 export interface LodgeCommissionFinanceReport {
+  reconciliation?: LodgeFinancialPage['reconciliation'];
   lodgeId: UUID;
   lodgeName: string;
   setting: LodgeCommissionSettingReport;

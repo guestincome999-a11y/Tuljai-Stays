@@ -5,6 +5,7 @@ import type {
   Room,
   RoomStatus,
   RoomType,
+  ProtectedAvailabilityBooking,
 } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
 import * as ImagePicker from 'expo-image-picker';
@@ -29,6 +30,7 @@ import {
   Card,
   Chip,
   IconButton,
+  Menu,
   Snackbar,
   Text,
   TextInput,
@@ -99,6 +101,9 @@ export function RoomManagementScreen() {
     to: toDateKey(addDays(new Date(), 1)),
   }));
   const [datePickerVisible, setDatePickerVisible] = useState(false);
+  const [dateMenuVisible, setDateMenuVisible] = useState(false);
+  const [typeMenuVisible, setTypeMenuVisible] = useState(false);
+  const [selectedTypeId, setSelectedTypeId] = useState('');
   const availability = useDateAvailability(
     assignedLodges.selectedLodge?.id ?? null,
     rooms.roomTypes,
@@ -107,6 +112,7 @@ export function RoomManagementScreen() {
     activeTab === 'AVAILABILITY',
     rooms.isOffline,
   );
+  useEffect(() => setSelectedTypeId(''), [assignedLodges.selectedLodge?.id]);
   const selectedLodgeName =
     assignedLodges.selectedLodge?.name ??
     (assignedLodges.isLoading ? 'Loading lodge…' : 'No lodge selected');
@@ -164,6 +170,61 @@ export function RoomManagementScreen() {
           </Text>
         </View>
 
+        <Menu
+          visible={dateMenuVisible}
+          onDismiss={() => setDateMenuVisible(false)}
+          anchor={
+            <Button mode="outlined" icon="chevron-down" onPress={() => setDateMenuVisible(true)}>
+              Availability dates: {formatDateKey(stay.from)} – {formatDateKey(stay.to)}
+            </Button>
+          }
+        >
+          {['Today', 'Tomorrow', 'Next 7 days', 'Custom dates'].map((label, index) => (
+            <Menu.Item
+              key={label}
+              title={label}
+              onPress={() => {
+                setDateMenuVisible(false);
+                if (index === 3) {
+                  setDatePickerVisible(true);
+                  return;
+                }
+                const start = addDays(new Date(), index === 1 ? 1 : 0);
+                setStay({
+                  from: toDateKey(start),
+                  to: toDateKey(addDays(start, index === 2 ? 7 : 1)),
+                });
+              }}
+            />
+          ))}
+        </Menu>
+        <Menu
+          visible={typeMenuVisible}
+          onDismiss={() => setTypeMenuVisible(false)}
+          anchor={
+            <Button mode="outlined" icon="chevron-down" onPress={() => setTypeMenuVisible(true)}>
+              {rooms.roomTypes.find((type) => type.id === selectedTypeId)?.name ?? 'All room types'}
+            </Button>
+          }
+        >
+          <Menu.Item
+            title="All room types"
+            onPress={() => {
+              setSelectedTypeId('');
+              setTypeMenuVisible(false);
+            }}
+          />
+          {rooms.roomTypes.map((type) => (
+            <Menu.Item
+              key={type.id}
+              title={type.name}
+              onPress={() => {
+                setSelectedTypeId(type.id);
+                setTypeMenuVisible(false);
+              }}
+            />
+          ))}
+        </Menu>
         <View style={styles.dateRow}>
           {[
             { label: 'Check-in', value: stay.from },
@@ -316,7 +377,18 @@ export function RoomManagementScreen() {
         {activeTab === 'AVAILABILITY' ? (
           <AvailabilityTab
             availability={availability}
-            roomTypes={rooms.roomTypes}
+            roomTypes={rooms.roomTypes.filter(
+              (type) => !selectedTypeId || type.id === selectedTypeId,
+            )}
+            protectedBookings={availability.bookings.filter(
+              (booking) => !selectedTypeId || booking.roomTypeId === selectedTypeId,
+            )}
+            onViewBooking={(booking) =>
+              router.push({
+                pathname: '/(app)/bookings/[id]',
+                params: { id: booking.id, readOnly: 'true' },
+              })
+            }
             isSubmitting={rooms.isSubmitting}
             manualBookings={rooms.manualBookings}
             rooms={rooms.rooms}
@@ -394,9 +466,11 @@ export function RoomManagementScreen() {
         }}
       />
       <ManualBookingModal
+        initialFrom={stay.from}
+        initialTo={stay.to}
         errorMessage={rooms.errorMessage}
         isSubmitting={rooms.isSubmitting}
-        rooms={rooms.rooms}
+        rooms={rooms.rooms.filter((room) => !selectedTypeId || room.roomTypeId === selectedTypeId)}
         visible={manualBookingFormVisible}
         onClose={() => setManualBookingFormVisible(false)}
         onSubmit={(roomId, input) => {
@@ -707,6 +781,8 @@ function AvailabilityTab({
   onAdd,
   onRemove,
   rooms,
+  protectedBookings,
+  onViewBooking,
 }: {
   availability: ReturnType<typeof useDateAvailability>;
   roomTypes: RoomType[];
@@ -715,6 +791,8 @@ function AvailabilityTab({
   onAdd: () => void;
   onRemove: (booking: ManualBookingBlock) => void;
   rooms: Room[];
+  protectedBookings: ProtectedAvailabilityBooking[];
+  onViewBooking: (booking: ProtectedAvailabilityBooking) => void;
 }) {
   return (
     <View style={styles.section}>
@@ -725,6 +803,26 @@ function AvailabilityTab({
       </Text>
       {availability.isLoading ? <ActivityIndicator /> : null}
       <FormErrorBanner message={availability.errorMessage} />
+      {protectedBookings.map((booking) => (
+        <Card key={booking.id} mode="outlined" style={styles.card}>
+          <Card.Content style={styles.cardContent}>
+            <Text variant="titleMedium">Tuljai Stays · {booking.bookingCode}</Text>
+            <Text>
+              {booking.checkInDate} – {booking.checkOutDate} · {booking.status.replaceAll('_', ' ')}
+            </Text>
+            <Text>
+              Protected reservation. Manage manual inventory without changing this booking.
+            </Text>
+            <Button
+              mode="contained-tonal"
+              icon="eye-outline"
+              onPress={() => onViewBooking(booking)}
+            >
+              View Booking
+            </Button>
+          </Card.Content>
+        </Card>
+      ))}
       {roomTypes.map((type) => (
         <Card key={type.id} mode="outlined" style={styles.card}>
           <Card.Content style={styles.cardContent}>
@@ -1095,6 +1193,8 @@ function RoomModal({
 }
 
 function ManualBookingModal({
+  initialFrom,
+  initialTo,
   errorMessage,
   isSubmitting,
   onClose,
@@ -1102,6 +1202,8 @@ function ManualBookingModal({
   rooms,
   visible,
 }: {
+  initialFrom: string;
+  initialTo: string;
   errorMessage: string | null;
   isSubmitting: boolean;
   onClose: () => void;
@@ -1125,6 +1227,12 @@ function ManualBookingModal({
   const [checkOutDate, setCheckOutDate] = useState(toDateInput(new Date(Date.now() + 86_400_000)));
   const [notes, setNotes] = useState('');
   const normalizedPhone = normalizeIndianPhone(guestPhone);
+  useEffect(() => {
+    if (visible) {
+      setCheckInDate(initialFrom);
+      setCheckOutDate(initialTo);
+    }
+  }, [visible, initialFrom, initialTo]);
   const datesValid =
     /^\d{4}-\d{2}-\d{2}$/u.test(checkInDate) &&
     /^\d{4}-\d{2}-\d{2}$/u.test(checkOutDate) &&

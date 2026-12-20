@@ -226,7 +226,9 @@ function fixture() {
     },
     getOrdersByReceipt: async () => state.orders ?? [],
   };
-  const service = new CommissionPaymentService(db, access, provider);
+  const service = new CommissionPaymentService(db, access, provider, {
+    assertReconciled: async () => { if (state.reviewRequired) throw new Error('Financial reconciliation requires admin review'); },
+  });
   return { service, state, row, provider, db };
 }
 
@@ -477,6 +479,14 @@ test('a cancelled booking or already settled ledger cannot be paid by resuming a
   assert.equal(result.status, 'RECOVERY_REQUIRED');
   assert.equal(f.state.writes, 0);
   assert.equal(f.state.allocations, 0);
+});
+
+test('unreconciled financial records block a new commission gateway charge', async () => {
+  const f = fixture();
+  f.state.noActive = true;
+  f.state.reviewRequired = true;
+  await assert.rejects(f.service.create('lodge', { id: 'owner' }, 12345), /reconciliation.*review/i);
+  assert.equal(f.state.writes, 0);
 });
 
 test('manual commission receipts require an offline method, receipt evidence and explanation', async () => {

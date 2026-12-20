@@ -16,6 +16,7 @@ const {CommissionPaymentService}=require('../src/modules/lodges/commission-payme
 const {LodgeAccessService}=require('../src/modules/lodges/lodge-access.service.ts');
 const {OwnerFinanceController}=require('../src/modules/lodges/owner-finance.controller.ts');
 const {OwnerFinanceService}=require('../src/modules/lodges/owner-finance.service.ts');
+const {AuditLogService}=require('../src/shared/audit/audit-log.service.ts');
 
 test('PostgreSQL owner revenue, commission, partial payment, receipt and admin reconciliation lifecycle',
   {skip:!process.env.TEST_DATABASE_URL,timeout:120000},async(t)=>{
@@ -49,23 +50,37 @@ test('PostgreSQL owner revenue, commission, partial payment, receipt and admin r
       const offline=await booking(2000,'CHECKED_IN','PAY_AT_LODGE','2026-11-16T10:00:00Z');
       const cancelled=await booking(9000,'CANCELLED','FULLY_PAID','2026-11-16T12:00:00Z');
       for(const [b,method]of [[online,'ONLINE'],[offline,'PAY_AT_LODGE'],[cancelled,'ONLINE']])await db.paymentCollection.create({data:{bookingId:b.id,method,provider:method==='ONLINE'?'RAZORPAY':null,amount:b.totalAmount,status:'PAID',paidAt:new Date()}});
-      const access=new LodgeAccessService(db);const finance=new OwnerFinanceService(db,access);
+      const access=new LodgeAccessService(db);
+      const ledger=new LodgeCommissionFinanceService(new AuditLogService(db),access,db);
+      const finance=new OwnerFinanceService(db,access,ledger);
       const actor={id:owner.id,roles:['OWNER'],isActive:true,phoneNumber:null};
       const captured=new Map();let gatewayWrites=0;
       const provider={createPayment:async(input)=>{gatewayWrites++;return{orderId:`order_${input.receipt}`,amount:input.amount,currency:input.currency};},getOrderPayments:async id=>captured.get(id)??[],getOrdersByReceipt:async()=>[],verifyPayment:async()=>({verified:true})};
-      const payments=new CommissionPaymentService(db,access,provider);
-      const ledger=new LodgeCommissionFinanceService({},access,db);
+      const payments=new CommissionPaymentService(db,access,provider,ledger);
       const controller=new OwnerFinanceController(finance,payments);
       await t.test('date groups, gross revenue, received collections and stored commissions agree',async()=>{
         const page=await finance.owner(lodge.id,actor,{startDate:'2026-11-16',endDate:'2026-11-16',day:'2026-11-16'});
         assert.equal(page.summary.bookings,3);assert.equal(Number(page.summary.revenue),6500);assert.equal(Number(page.summary.commission),975);
         assert.equal(Number(page.summary.onlineReceived),4500);assert.equal(Number(page.summary.offlineReceived),2000);
         assert.equal(Number(page.balance.payable),300);assert.equal(Number(page.balance.ownerPayable),3825);
+        assert.equal(Number(page.balance.pending),975,'Online pending commission is separate from the collectible checkout balance');
+        const receivables=await finance.owner(lodge.id,actor,{receivableOnly:true});
+        assert.equal(receivables.balance.receivableBookings,1);assert.equal(receivables.bookings.length,1);
+        assert.equal(receivables.bookings[0].id,online.id);assert.equal(Number(receivables.bookings[0].payableAmount),3825);
         assert.equal(page.days[0].date,'2026-11-16');
         assert.equal(Number(page.bookings.find(b=>b.id===online.id).receivedAmount),4500);
         assert.equal(Number(page.bookings.find(b=>b.id===cancelled.id).receivedAmount),0);
         assert.equal((await finance.owner(lodge.id,actor,{startDate:'2026-11-15',endDate:'2026-11-15'})).summary.bookings,0);
         await assert.rejects(finance.owner(lodge.id,{...actor,id:stranger.id},{}),/assigned lodges/);
+      });
+      await t.test('unrefunded cancellations block new checkout until their refund is recorded',async()=>{
+        assert.equal((await finance.owner(lodge.id,actor,{})).reconciliation.status,'REVIEW_REQUIRED');
+        await assert.rejects(payments.create(lodge.id,actor,10000,'PARTIAL'),/reconciliation.*review/i);
+        assert.equal(gatewayWrites,0);
+        const collection=await db.paymentCollection.findFirstOrThrow({where:{bookingId:cancelled.id}});
+        await db.bookingRefund.create({data:{bookingId:cancelled.id,collectionId:collection.id,reference:randomUUID(),amount:900000,status:'PROCESSED',reason:'Synthetic full cancellation refund',processedAt:new Date()}});
+        await db.paymentCollection.update({where:{id:collection.id},data:{status:'REFUNDED'}});
+        assert.equal((await finance.owner(lodge.id,actor,{})).reconciliation.status,'VERIFIED');
       });
       await t.test('configuration changes preserve historical commission rates and report values',async()=>{
         await sql.query('UPDATE lodge_commission_settings SET commission_rate_percent=25 WHERE lodge_id=$1',[lodge.id]);
@@ -96,10 +111,15 @@ test('PostgreSQL owner revenue, commission, partial payment, receipt and admin r
       await t.test('revenue transfer deducts online commission once and exposes a masked linked receipt',async()=>{
         const key=randomUUID();const dto={amount:3825,idempotencyKey:key,paymentMethod:'BANK_TRANSFER',reference:'TEST-REVENUE-TRANSFER',notes:'Synthetic transfer',bankName:'Test bank',accountLast4:'1234'};
         await ledger.createRevenueSettlement(lodge.id,dto,owner.id);await ledger.createRevenueSettlement(lodge.id,dto,owner.id);
-        const page=await finance.owner(lodge.id,actor,{});assert.equal(Number(page.balance.ownerReceived),3825);assert.equal(Number(page.balance.deducted),675);assert.equal(Number(page.balance.ownerPayable),0);assert.equal(page.settlements.length,1);
+        const page=await finance.owner(lodge.id,actor,{});assert.equal(Number(page.balance.ownerReceived),3825);assert.equal(Number(page.balance.deducted),975);assert.equal(Number(page.balance.ownerPayable),0);assert.equal(page.settlements.length,1);
         const receipt=await finance.settlement(lodge.id,page.settlements[0].id,actor);assert.equal(receipt.accountLast4,'1234');assert.equal(receipt.bookings.length,1);assert.equal(receipt.bookings[0].bookingId,online.id);assert.equal(Number(receipt.bookings[0].commission),675);
-        const previousPeriod=await finance.owner(lodge.id,actor,{startDate:'2026-10-01',endDate:'2026-10-31'});assert.equal(previousPeriod.settlements.length,0);assert.equal(Number(previousPeriod.balance.ownerReceived),3825);
+        const receivables=await finance.owner(lodge.id,actor,{receivableOnly:true});assert.equal(receivables.balance.receivableBookings,0);assert.equal(receivables.bookings.length,0);
+        const previousPeriod=await finance.owner(lodge.id,actor,{startDate:'2026-10-01',endDate:'2026-10-31'});assert.equal(previousPeriod.settlements.length,0);assert.equal(Number(previousPeriod.balance.ownerReceived),0);
         const exported=await controller.exportOwner(lodge.id,actor,{day:'2026-11-16',format:'csv',kind:'revenue'});const csv=Buffer.from(exported.base64,'base64').toString();assert.match(csv,/6500/);assert.match(csv,/975/);
+        const datePage=await finance.owner(lodge.id,actor,{limit:1,page:1});assert.equal(datePage.dayTotalItems,1);assert.equal(datePage.days.length,1);
+        const emptyDatePage=await finance.owner(lodge.id,actor,{limit:1,page:2});assert.equal(emptyDatePage.dayTotalItems,1);assert.equal(emptyDatePage.days.length,0);
+        const dateExport=await controller.exportOwner(lodge.id,actor,{format:'csv',kind:'revenue'});
+        const dateCsv=Buffer.from(dateExport.base64,'base64').toString();assert.equal(dateCsv.split(/\r?\n/).filter(row=>row.startsWith('"2026-11-16"')).length,1,'Date export must not repeat one day for each booking');
       });
     }finally{await db.$disconnect();await sql.end();await admin.query(`DROP DATABASE "${name}"`);await admin.end();}
   });

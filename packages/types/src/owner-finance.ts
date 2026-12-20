@@ -1,3 +1,5 @@
+import type { LodgeFinancialPage } from './lodge-financials';
+
 export interface FinanceBooking {
   id: string;
   bookingCode: string;
@@ -9,15 +11,28 @@ export interface FinanceBooking {
   revenue: string;
   /** Verified, eligible payment collections; never inferred from booking value. */
   receivedAmount?: string;
+  payableAmount?: string;
+  settledAmount?: string;
+  settlementStatus?: string;
   commission: string;
   rate: string;
   thumbnail: string | null;
 }
 export interface OwnerFinancePage {
+  commissionCheckoutAvailable?: boolean;
+  commissionSettlements?: {
+    id: string;
+    amount: string;
+    reference: string | null;
+    paymentMethod: string;
+    settledAt: string;
+  }[];
+  reconciliation?: LodgeFinancialPage['reconciliation'];
   lodgeName: string;
   days: { date: string; bookings: number; revenue: string; commission: string }[];
   bookings: FinanceBooking[];
   totalItems: number;
+  dayTotalItems?: number;
   page: number;
   summary: {
     bookings: number;
@@ -28,6 +43,8 @@ export interface OwnerFinancePage {
   };
   balance: {
     payable: string;
+    pending?: string;
+    collectionPeriod?: string;
     bookings: number;
     previousBalance: string;
     period: string;
@@ -36,6 +53,7 @@ export interface OwnerFinancePage {
     lastPaymentAt: string | null;
     ownerReceived: string;
     ownerPayable: string;
+    receivableBookings?: number;
   };
   payments: CommissionPaymentRecord[];
   paymentTotalItems: number;
@@ -48,6 +66,11 @@ export interface OwnerFinancePage {
     commissionDeducted: string;
   }[];
 }
+
+export type OwnerFinanceSummary = Pick<
+  OwnerFinancePage,
+  'lodgeName' | 'summary' | 'balance' | 'reconciliation'
+>;
 export interface CommissionPaymentRecord {
   id: string;
   ownerId: string;

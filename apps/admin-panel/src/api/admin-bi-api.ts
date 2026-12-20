@@ -91,7 +91,7 @@ export async function listLodgeCommissionOverview(): Promise<LodgeCommissionOver
 
 export async function createLodgeCommissionSettlement(
   lodgeId: string,
-  payload: { amount: number; notes?: string; paymentMethod: string; reference?: string },
+  payload: { amount: number; idempotencyKey: string; notes?: string; paymentMethod: string; reference?: string },
 ): Promise<LodgeCommissionFinanceReport> {
   return apiClient.post<LodgeCommissionFinanceReport>(
     `/admin/lodges/${lodgeId}/commission/settlements`,

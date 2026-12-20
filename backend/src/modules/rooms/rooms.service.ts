@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { AuthenticatedUser, ManualBookingBlock, Room, RoomType } from '@tuljai/types';
+import type {
+  AuthenticatedUser,
+  ManualBookingBlock,
+  ProtectedAvailabilityBooking,
+  Room,
+  RoomType,
+} from '@tuljai/types';
 
 import { AuditLogService } from '../../shared/audit/audit-log.service';
 import { BookingAvailabilityService } from '../bookings/booking-availability.service';
@@ -21,6 +27,7 @@ import type {
   UpdateRoomStatusDto,
   UpdateRoomTypeDto,
 } from './dto/room.dto';
+import { assertInventoryCommitments, inventoryConflict } from './inventory-protection';
 
 const MANUAL_BOOKING_PREFIX = 'MANUAL_BOOKING:';
 
@@ -47,6 +54,42 @@ export class RoomsService {
     private readonly prisma: PrismaService,
     private readonly realtimeEventsService: RealtimeEventsService,
   ) {}
+
+  public async protectedBookings(
+    lodgeId: string,
+    from: string,
+    to: string,
+    user: AuthenticatedUser,
+  ): Promise<ProtectedAvailabilityBooking[]> {
+    await this.lodgeAccessService.assertCanManageLodge(user, lodgeId);
+    const { checkInDate, checkOutDate } = this.bookingAvailabilityService.parseDateRange(from, to);
+    const bookings = await this.prisma.booking.findMany({
+      where: {
+        lodgeId,
+        deletedAt: null,
+        status: { in: ['PENDING_OWNER_APPROVAL', 'ACCEPTED', 'QR_GENERATED', 'CHECKED_IN'] },
+        checkInDate: { lt: checkOutDate },
+        checkOutDate: { gt: checkInDate },
+      },
+      select: {
+        id: true,
+        bookingCode: true,
+        roomId: true,
+        roomTypeId: true,
+        checkInDate: true,
+        checkOutDate: true,
+        status: true,
+      },
+      orderBy: [{ checkInDate: 'asc' }, { id: 'asc' }],
+    });
+    return bookings.map((booking) => ({
+      ...booking,
+      checkInDate: booking.checkInDate.toISOString().slice(0, 10),
+      checkOutDate: booking.checkOutDate.toISOString().slice(0, 10),
+      source: 'TULJAI_STAYS',
+      readOnly: true,
+    }));
+  }
 
   public async createRoomType(
     lodgeId: string,
@@ -90,19 +133,22 @@ export class RoomsService {
     }
 
     await this.lodgeAccessService.assertCanManageLodge(user, existing.lodgeId);
-    const roomType = await this.prisma.$transaction(async (tx) => {
-      await lockInventory(tx, id);
-      const updated = await tx.roomType.update({ data: dto, where: { id } });
-      await tx.auditLog.create({
-        data: {
-          action: 'ROOM_TYPE_UPDATED',
-          actorUserId: user.id,
-          entityId: id,
-          entityType: 'room_type',
-        },
-      });
-      return updated;
-    });
+    const roomType = await this.prisma
+      .$transaction(async (tx) => {
+        await lockInventory(tx, id);
+        const updated = await tx.roomType.update({ data: dto, where: { id } });
+        await assertInventoryCommitments(tx, id);
+        await tx.auditLog.create({
+          data: {
+            action: 'ROOM_TYPE_UPDATED',
+            actorUserId: user.id,
+            entityId: id,
+            entityType: 'room_type',
+          },
+        });
+        return updated;
+      })
+      .catch(inventoryConflict);
     // Price, capacity, description or active-state changed: tell pilgrim apps
     // to drop their cached copy and re-fetch, so the new price shows without
     // an app restart.
@@ -178,7 +224,14 @@ export class RoomsService {
     }
 
     await this.lodgeAccessService.assertCanManageLodge(user, existing.lodgeId);
-    const room = await this.prisma.room.update({ data: dto, where: { id } });
+    const room = await this.prisma
+      .$transaction(async (tx) => {
+        await lockInventory(tx, existing.roomTypeId);
+        const updated = await tx.room.update({ data: dto, where: { id } });
+        await assertInventoryCommitments(tx, existing.roomTypeId);
+        return updated;
+      })
+      .catch(inventoryConflict);
     this.publishCatalogUpdated(existing.lodgeId, existing.roomTypeId);
 
     return this.toRoom(room);
@@ -196,20 +249,32 @@ export class RoomsService {
     }
 
     await this.lodgeAccessService.assertCanManageLodge(user, existing.lodgeId);
-    const room = await this.prisma.$transaction(async (tx) => {
-      await lockInventory(tx, existing.roomTypeId);
-      const updated = await tx.room.update({ data: { status: dto.status }, where: { id } });
-      await tx.auditLog.create({
-        data: {
-          action: 'ROOM_STATUS_UPDATED',
-          actorUserId: user.id,
-          entityId: id,
-          entityType: 'room',
-          metadata: { status: dto.status },
-        },
-      });
-      return updated;
-    });
+    const room = await this.prisma
+      .$transaction(async (tx) => {
+        await lockInventory(tx, existing.roomTypeId);
+        const updated = await tx.room.update({ data: { status: dto.status }, where: { id } });
+        if (existing.status === 'OCCUPIED' && dto.status !== 'OCCUPIED') {
+          const occupied = await tx.booking.count({
+            where: { roomId: id, deletedAt: null, status: 'CHECKED_IN' },
+          });
+          if (occupied)
+            throw new ConflictException(
+              'Complete guest checkout before changing an occupied room.',
+            );
+        }
+        await assertInventoryCommitments(tx, existing.roomTypeId);
+        await tx.auditLog.create({
+          data: {
+            action: 'ROOM_STATUS_UPDATED',
+            actorUserId: user.id,
+            entityId: id,
+            entityType: 'room',
+            metadata: { status: dto.status },
+          },
+        });
+        return updated;
+      })
+      .catch(inventoryConflict);
     this.publishCatalogUpdated(room.lodgeId, room.roomTypeId);
     this.realtimeEventsService.publishToLodge(room.lodgeId, 'room:status-updated', {
       blocked: room.status === 'BLOCKED',

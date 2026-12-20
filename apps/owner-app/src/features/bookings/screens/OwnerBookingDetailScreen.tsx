@@ -32,7 +32,8 @@ import {
 } from '../utils/booking-display';
 
 export function OwnerBookingDetailScreen() {
-  const params = useLocalSearchParams<{ id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; readOnly?: string }>();
+  const readOnly = params.readOnly === 'true';
   const bookingId = typeof params.id === 'string' ? params.id : null;
   const detail = useOwnerBookingDetail(bookingId);
   const router = useRouter();
@@ -96,7 +97,7 @@ export function OwnerBookingDetailScreen() {
     );
   }
 
-  const canRespond = canOwnerRespond(booking);
+  const canRespond = !readOnly && canOwnerRespond(booking);
   const isPrepaid = isPrepaidBooking(booking);
   const isAwaitingOnlinePayment =
     booking.status === 'PENDING_OWNER_APPROVAL' && !canRespond && !isPrepaid;
@@ -208,7 +209,7 @@ export function OwnerBookingDetailScreen() {
                 </Text>
                 <Text variant="bodyMedium">Address: {booking.guestAddress ?? 'Not provided'}</Text>
                 <Text variant="bodyMedium">Guest ID details are available in Guest Register.</Text>
-                {registerId ? (
+                {registerId && !readOnly ? (
                   <Button
                     accessibilityHint="Opens the verified guest register for this booking."
                     accessibilityLabel={`Open guest register for booking ${booking.bookingCode}`}

@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import type { AuthenticatedUser } from '@tuljai/types';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -8,11 +18,34 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 
 import { LodgeCommissionFinanceService } from './commission-finance.service';
 import { CreateCommissionSettlementDto } from './dto/commission-settlement.dto';
+import { FinancialAdjustmentDto } from './dto/financial-adjustment.dto';
+import { FinancialQueryDto } from './dto/financial-query.dto';
 import { CreateRevenueSettlementDto } from './dto/revenue-settlement.dto';
 
 @Controller()
 export class LodgeCommissionFinanceController {
   public constructor(private readonly financeService: LodgeCommissionFinanceService) {}
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @Post('admin/finance/bookings/:id/adjustments')
+  public adjustment(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FinancialAdjustmentDto,
+  ) {
+    return this.financeService.createAdjustment(id, dto, user);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @Get('admin/finance/lodge-revenue')
+  public financialBreakdown(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: FinancialQueryDto,
+  ) {
+    return this.financeService.financialPage(query, user);
+  }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
@@ -24,8 +57,11 @@ export class LodgeCommissionFinanceController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
   @Get('admin/lodges/:id/commission/report')
-  public adminReport(@Param('id') lodgeId: string) {
-    return this.financeService.getReport(lodgeId);
+  public adminReport(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) lodgeId: string,
+  ) {
+    return this.financeService.getReport(lodgeId, user);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

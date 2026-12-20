@@ -53,6 +53,7 @@ export function RevenueSettlementPanel({
         sub="Record an online revenue payment already made to this lodge. Unpaid commission on online bookings is deducted and marked settled."
       >
         <FinBanners error={error} message={message} />
+        {report.reconciliation?.status === 'REVIEW_REQUIRED' ? <p className="error-banner" role="alert">Financial reconciliation requires admin review before settlement.</p> : null}
         <div className="fin-form-grid">
           <label className="fin-field">
             Bank name (optional)
@@ -71,7 +72,7 @@ export function RevenueSettlementPanel({
         {report.revenue ? (
           <SettlementForm
             buttonLabel="Record revenue settlement"
-            maxAmount={Number(report.revenue.balancePayable)}
+            maxAmount={report.reconciliation?.status === 'REVIEW_REQUIRED' ? 0 : Number(report.revenue.balancePayable)}
             onSubmit={submit}
           />
         ) : (

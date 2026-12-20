@@ -1,9 +1,9 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import type { OwnerDashboardSummary, OwnerFinancePage } from '@tuljai/types';
+import type { OwnerDashboardSummary } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter } from 'expo-router';
 import type { ComponentProps } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { ActivityIndicator, Button, Card, IconButton, Text, useTheme } from 'react-native-paper';
 
@@ -18,10 +18,9 @@ import { useOwnerBookings } from '../../bookings/hooks/useOwnerBookings';
 import { getOwnerLodgeDetails } from '../../lodge-management/api/owner-amenities-api';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { useUnreadNotificationCount } from '../../notifications/hooks/useOwnerNotifications';
-import { ownerFinanceSummary } from '../../reports/api/owner-finance-api';
-import { receivedAmount } from '../../reports/utils/finance-presentation';
 import { useRoomOperations } from '../../rooms/hooks/useRoomOperations';
 import { useOwnerDashboardSummary } from '../hooks/useOwnerDashboardSummary';
+import { useOwnerFinanceSummary } from '../hooks/useOwnerFinanceSummary';
 import { useReceptionSnapshot } from '../hooks/useReceptionSnapshot';
 
 export function DashboardScreen() {
@@ -39,22 +38,8 @@ export function DashboardScreen() {
   const { tr } = useOwnerApp();
   const selectedLodge = assignedLodges.selectedLodge;
   const lodgeId = selectedLodge?.id ?? null;
-  const [financeSummary, setFinanceSummary] = useState<OwnerFinancePage | null>(null);
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      setFinanceSummary(null);
-      if (lodgeId && !isOffline)
-        void ownerFinanceSummary(lodgeId)
-          .then((value) => {
-            if (active) setFinanceSummary(value);
-          })
-          .catch(() => undefined);
-      return () => {
-        active = false;
-      };
-    }, [lodgeId, isOffline, realtime.connectionRevision, realtime.lastEvent]),
-  );
+  const finance = useOwnerFinanceSummary(lodgeId);
+  const financeSummary = finance.data;
   const [lodgeLocation, setLodgeLocation] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
@@ -92,8 +77,13 @@ export function DashboardScreen() {
       icon: 'clock-outline' as const,
     },
     {
-      label: tr('Revenue Info'),
-      value: financeSummary ? `₹${formatMoney(financeSummary.summary.revenue)}` : '—',
+      label: tr('Revenue Receivable from TJS'),
+      value:
+        financeSummary?.reconciliation?.status === 'REVIEW_REQUIRED'
+          ? tr('Under review')
+          : financeSummary
+            ? `₹${formatMoney(financeSummary.balance.ownerPayable)}`
+            : '—',
       icon: 'cash-multiple' as const,
     },
   ];
@@ -104,7 +94,7 @@ export function DashboardScreen() {
   // read, since that number doesn't change on mark-all-read.
   const bellAlertCount = notifications.unreadCount;
 
-  if (assignedLodges.isLoading || dashboard.isLoading) {
+  if (assignedLodges.isLoading && !selectedLodge) {
     return (
       <View style={[styles.center, { backgroundColor: theme.colors.background }]}>
         <ActivityIndicator animating size="large" />
@@ -117,8 +107,15 @@ export function DashboardScreen() {
     return (
       <View style={[styles.center, { backgroundColor: theme.colors.background }]}>
         <EmptyState
-          title={tr('No lodge assigned yet')}
-          description={tr('No lodge assigned yet. Please contact Tuljai Stays admin.')}
+          title={tr(
+            assignedLodges.errorMessage
+              ? 'Could not load assigned lodges'
+              : 'No lodge assigned yet',
+          )}
+          description={tr(
+            assignedLodges.errorMessage ??
+              'No lodge assigned yet. Please contact Tuljai Stays admin.',
+          )}
           actionLabel={tr('Retry')}
           onActionPress={() => {
             void assignedLodges.refresh();
@@ -140,6 +137,7 @@ export function DashboardScreen() {
             void reception.refresh();
             void recent.refresh();
             void roomBoard.refresh();
+            void finance.refresh();
           }}
           refreshing={assignedLodges.isRefreshing || dashboard.isRefreshing || reception.isLoading}
           tintColor={theme.colors.primary}
@@ -228,19 +226,31 @@ export function DashboardScreen() {
               <Text style={{ color: ownerColors.text, fontWeight: '700' }} variant="titleLarge">
                 {item.value}
               </Text>
-              <Text style={{ color: ownerColors.muted }} variant="bodySmall">
+              <Text
+                style={{
+                  color: item.icon === 'cash-multiple' ? ownerColors.text : ownerColors.muted,
+                  fontWeight: item.icon === 'cash-multiple' ? '700' : '400',
+                }}
+                variant="bodySmall"
+              >
                 {item.label}
               </Text>
               {item.icon === 'cash-multiple' && financeSummary ? (
+                <Text variant="bodySmall" style={{ color: '#9A7200', fontWeight: '600' }}>
+                  {financeSummary.balance.period}
+                  {financeSummary.reconciliation?.status === 'REVIEW_REQUIRED'
+                    ? '\nContact Tuljai Stays for financial review.'
+                    : ''}
+                </Text>
+              ) : null}
+              {item.icon === 'cash-multiple' && finance.isCached && financeSummary ? (
                 <Text variant="bodySmall" style={{ color: ownerColors.muted }}>
-                  {financeSummary.summary.bookings} bookings · Commission deducted ₹
-                  {formatMoney(financeSummary.balance.deducted)}
-                  {'\n'}
-                  <Text style={{ color: '#168342', fontWeight: '700' }}>
-                    Received {receivedAmount(financeSummary.balance.ownerReceived)}
-                  </Text>
-                  {'\n'}Net payable ₹{formatMoney(financeSummary.balance.ownerPayable)}
-                  {'\n'}Commission pending ₹{formatMoney(financeSummary.balance.payable)}
+                  {tr('Saved financial values; awaiting refresh.')}
+                </Text>
+              ) : null}
+              {item.icon === 'cash-multiple' && finance.errorMessage ? (
+                <Text variant="bodySmall" style={{ color: theme.colors.error }}>
+                  {tr(finance.errorMessage)}
                 </Text>
               ) : null}
             </Card.Content>
@@ -251,7 +261,7 @@ export function DashboardScreen() {
         {tr(
           assignedLodges.lodges.length > 1
             ? 'Revenue Info shows this lodge. Other dashboard totals include all your lodges.'
-            : 'Revenue Info uses eligible bookings for all dates.',
+            : 'Revenue receivable uses verified payments, commission and settlements for all dates.',
         )}
       </Text>
 
@@ -475,12 +485,23 @@ export function DashboardScreen() {
       <Card mode="outlined" style={styles.card}>
         <Card.Content style={styles.cardContent}>
           <Text variant="titleMedium">{tr('Reception Snapshot')}</Text>
-          <ReceptionRows title={tr("Today's Check-ins")} registers={reception.todayCheckIns} />
-          <ReceptionRows title={tr("Today's Check-outs")} registers={reception.todayCheckOuts} />
-          <ReceptionRows
-            title={tr('Upcoming Check-outs')}
-            registers={reception.upcomingCheckOuts}
-          />
+          {reception.isLoading ? (
+            <ActivityIndicator />
+          ) : reception.errorMessage ? (
+            <Text style={{ color: theme.colors.error }}>{reception.errorMessage}</Text>
+          ) : (
+            <>
+              <ReceptionRows title={tr("Today's Check-ins")} registers={reception.todayCheckIns} />
+              <ReceptionRows
+                title={tr("Today's Check-outs")}
+                registers={reception.todayCheckOuts}
+              />
+              <ReceptionRows
+                title={tr('Upcoming Check-outs')}
+                registers={reception.upcomingCheckOuts}
+              />
+            </>
+          )}
         </Card.Content>
       </Card>
 

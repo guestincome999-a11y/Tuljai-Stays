@@ -79,6 +79,7 @@ export function OwnerFinanceScreen({
   const [preset, setPreset] = useState('All');
   const [range, setRange] = useState<{ startDate?: string; endDate?: string }>({});
   const [day, setDay] = useState<string>();
+  const [receivableView, setReceivableView] = useState(false);
   const [page, setPage] = useState(1);
   const [data, setData] = useState<OwnerFinancePage | null>(null);
   const [loading, setLoading] = useState(false);
@@ -104,10 +105,16 @@ export function OwnerFinanceScreen({
       setData(null);
       return;
     }
+    setData(null);
     setLoading(true);
     setError('');
     try {
-      const next = await loadOwnerFinance(lodgeId, { ...range, day, page });
+      const next = await loadOwnerFinance(lodgeId, {
+        ...range,
+        day,
+        page,
+        receivableOnly: mode === 'revenue',
+      });
       if (revision.current === rev) {
         setData(next);
         setHistory(null);
@@ -120,7 +127,7 @@ export function OwnerFinanceScreen({
     } finally {
       if (revision.current === rev) setLoading(false);
     }
-  }, [lodgeId, isOffline, range, day, page]);
+  }, [lodgeId, isOffline, range, day, page, mode]);
   useEffect(() => {
     setData(null);
     void load();
@@ -149,6 +156,11 @@ export function OwnerFinanceScreen({
       setSettlement(null);
       return;
     }
+    if (receivableView) {
+      setReceivableView(false);
+      setPage(1);
+      return;
+    }
     if (day) {
       setData(null);
       setDay(undefined);
@@ -157,7 +169,7 @@ export function OwnerFinanceScreen({
     }
     if (onBack) onBack();
     else router.back();
-  }, [payment, settlement, day, onBack, router]);
+  }, [payment, settlement, day, receivableView, onBack, router]);
   useFocusEffect(
     useCallback(() => {
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -314,16 +326,24 @@ export function OwnerFinanceScreen({
   const title =
     mode === 'commission'
       ? 'Commission Settlement'
-      : day
-        ? 'Revenue Settlement Details'
-        : 'Revenue Settlement';
+      : receivableView
+        ? 'Receivable Bookings'
+        : day
+          ? 'Revenue Settlement Details'
+          : 'Revenue Settlement';
   const items: {
     key: string;
     booking: FinanceBooking | null;
     day: OwnerFinancePage['days'][number] | null;
-  }[] = day
-    ? (data?.bookings ?? []).map((b) => ({ key: b.id, booking: b, day: null }))
-    : (data?.days ?? []).map((d) => ({ key: d.date, day: d, booking: null }));
+  }[] =
+    day || receivableView
+      ? (data?.bookings ?? []).map((b) => ({ key: b.id, booking: b, day: null }))
+      : (data?.days ?? []).map((d) => ({ key: d.date, day: d, booking: null }));
+  const openReceivableBookings = () => {
+    if (page !== 1) setData(null);
+    setReceivableView(true);
+    setPage(1);
+  };
   const hasPending = !!pendingId;
   return (
     <View style={s.screen}>
@@ -344,7 +364,10 @@ export function OwnerFinanceScreen({
           }
           disabled={busy || !data || (!!payment && payment.status !== 'SUCCESSFUL')}
           labelStyle={{ color: '#FFFFFF' }}
-          style={{ borderColor: '#FFFFFF70', opacity: busy || !data || (!!payment && payment.status !== 'SUCCESSFUL') ? 0.5 : 1 }}
+          style={{
+            borderColor: '#FFFFFF70',
+            opacity: busy || !data || (!!payment && payment.status !== 'SUCCESSFUL') ? 0.5 : 1,
+          }}
         >
           Export
         </Button>
@@ -643,7 +666,11 @@ export function OwnerFinanceScreen({
                       key={label}
                       accessibilityRole="button"
                       accessibilityState={{ selected: preset === label }}
-                      style={[s.dateFilter, label === 'All' && { flex: 0.55 }, preset === label && s.dateFilterActive]}
+                      style={[
+                        s.dateFilter,
+                        label === 'All' && { flex: 0.55 },
+                        preset === label && s.dateFilterActive,
+                      ]}
                       onPress={() => {
                         setData(null);
                         setPreset(label);
@@ -653,7 +680,14 @@ export function OwnerFinanceScreen({
                         else setRange(reportPeriod(label === 'Last Month' ? 'lastMonth' : 'month'));
                       }}
                     >
-                      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[s.dateFilterText, preset === label && { color: '#FFFFFF' }]}>{label}</Text>
+                      <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                        style={[s.dateFilterText, preset === label && { color: '#FFFFFF' }]}
+                      >
+                        {label}
+                      </Text>
                     </Pressable>
                   ))}
                 </View>
@@ -679,7 +713,39 @@ export function OwnerFinanceScreen({
                     />
                   </View>
                 ) : null}
-                {day ? (
+                {mode === 'revenue' ? (
+                  <View style={[s.row, s.pink]}>
+                    <Pressable
+                      style={s.flex}
+                      accessibilityRole="button"
+                      accessibilityLabel="View receivable booking amounts"
+                      disabled={!data || loading || isOffline}
+                      onPress={openReceivableBookings}
+                    >
+                      <Text>Revenue Receivable</Text>
+                      <Text style={s.amount}>
+                        {data
+                          ? data.reconciliation?.status === 'REVIEW_REQUIRED'
+                            ? 'Under review'
+                            : money(data.balance.ownerPayable)
+                          : '—'}
+                      </Text>
+                      <Text style={s.muted}>After commission and previous settlements</Text>
+                    </Pressable>
+                    <Pressable
+                      style={s.flex}
+                      accessibilityRole="button"
+                      accessibilityLabel="View receivable bookings"
+                      accessibilityHint="Opens bookings with revenue still awaiting settlement"
+                      disabled={!data || loading || isOffline}
+                      onPress={openReceivableBookings}
+                    >
+                      <Text>Receivable Bookings</Text>
+                      <Text variant="titleLarge">{data?.balance.receivableBookings ?? '—'}</Text>
+                      <Text style={{ color: c.primary }}>View bookings ›</Text>
+                    </Pressable>
+                  </View>
+                ) : day ? (
                   <View style={[s.row, s.pink]}>
                     <Icon source="calendar" color={c.primary} size={30} />
                     <View style={s.flex}>
@@ -700,6 +766,12 @@ export function OwnerFinanceScreen({
                     </View>
                   </View>
                 )}
+                {data?.reconciliation?.status === 'REVIEW_REQUIRED' ? (
+                  <Text accessibilityRole="alert" style={s.notice}>
+                    Financial records require Tuljai Stays review. Amounts are provisional; contact
+                    support before a settlement.
+                  </Text>
+                ) : null}
                 {data ? (
                   <Text style={s.muted}>
                     Eligible booking revenue · Booked dates in IST. Online received{' '}
@@ -711,11 +783,35 @@ export function OwnerFinanceScreen({
                 ) : null}
                 {mode === 'commission' && data && !day ? (
                   <>
+                    <View style={[s.row, s.commissionTiles]}>
+                      <View style={[s.card, s.flex, s.commissionTile]}>
+                        <Text variant="titleMedium" style={s.commissionTileTitle}>
+                          Commission Deducted
+                        </Text>
+                        <Text style={s.commissionLarge} numberOfLines={1} adjustsFontSizeToFit>
+                          {money(data.balance.deducted)}
+                        </Text>
+                        <Text style={s.muted}>{data.balance.period}</Text>
+                      </View>
+                      <View style={[s.card, s.flex, s.commissionTile]}>
+                        <Text variant="titleMedium" style={s.commissionTileTitle}>
+                          Commission Pending
+                        </Text>
+                        <Text style={s.commissionLarge} numberOfLines={1} adjustsFontSizeToFit>
+                          {money(data.balance.pending ?? data.balance.payable)}
+                        </Text>
+                        <Text style={s.muted}>{data.balance.period}</Text>
+                      </View>
+                    </View>
+                    <Text style={s.muted}>
+                      Commission deducted includes verified deductions and commission receipts.
+                    </Text>
                     <View style={[s.card, s.pink]}>
                       <Text variant="titleMedium">Total Outstanding Commission</Text>
                       <Text style={s.commissionLarge}>{money(data.balance.payable)}</Text>
                       <Text>
-                        {data.balance.bookings} contributing bookings · {data.balance.period}
+                        {data.balance.bookings} contributing bookings ·{' '}
+                        {data.balance.collectionPeriod ?? data.balance.period}
                       </Text>
                       <Text>Previous unpaid balance: {money(data.balance.previousBalance)}</Text>
                       <Text>Total Commission Already Paid: {money(data.balance.paid)}</Text>
@@ -734,19 +830,34 @@ export function OwnerFinanceScreen({
                       </Text>
                       <Button
                         mode="contained"
-                        disabled={busy || isOffline || Number(data.balance.payable) <= 0}
+                        disabled={
+                          busy ||
+                          isOffline ||
+                          data.commissionCheckoutAvailable === false ||
+                          data.reconciliation?.status === 'REVIEW_REQUIRED' ||
+                          Number(data.balance.payable) <= 0
+                        }
                         onPress={() => void prepare('PARTIAL')}
                       >
                         Pay Partial Amount
                       </Button>
                       <Button
                         mode="outlined"
-                        disabled={busy || isOffline || Number(data.balance.payable) <= 0}
+                        disabled={
+                          busy ||
+                          isOffline ||
+                          data.commissionCheckoutAvailable === false ||
+                          data.reconciliation?.status === 'REVIEW_REQUIRED' ||
+                          Number(data.balance.payable) <= 0
+                        }
                         onPress={() => void prepare('FULL')}
                       >
                         Pay Full Commission
                       </Button>
                       <Text style={s.muted}>
+                        {data.commissionCheckoutAvailable === false
+                          ? 'Contact Tuljai Stays to record a commission payment. '
+                          : ''}
                         {hasPending
                           ? 'The interrupted payment is reconciled before continuing. '
                           : ''}
@@ -771,6 +882,20 @@ export function OwnerFinanceScreen({
                       />
                     </View>
                     <Text variant="titleMedium">Commission Payment History</Text>
+                    {data.commissionSettlements?.map((record) => (
+                      <View key={record.id} style={s.row}>
+                        <View style={s.flex}>
+                          <Text>
+                            {datetime(record.settledAt)} ·{' '}
+                            {record.paymentMethod.replaceAll('_', ' ')}
+                          </Text>
+                          <Text style={s.muted}>
+                            Recorded by Tuljai Stays · {record.reference ?? record.id}
+                          </Text>
+                        </View>
+                        <Text style={s.commission}>{money(record.amount)}</Text>
+                      </View>
+                    ))}
                     {(history?.items ?? data.payments).length ? (
                       (history?.items ?? data.payments).map((p) => (
                         <View key={p.id} style={s.row}>
@@ -805,7 +930,11 @@ export function OwnerFinanceScreen({
                         </View>
                       ))
                     ) : (
-                      <Text>No commission payments yet.</Text>
+                      <Text>
+                        {data.commissionSettlements?.length
+                          ? 'Verified lodge commission receipts shown above.'
+                          : 'No commission payments yet.'}
+                      </Text>
                     )}
                     {data.paymentTotalItems > 30 ? (
                       <View style={s.row}>
@@ -842,7 +971,7 @@ export function OwnerFinanceScreen({
                     ) : null}
                   </>
                 ) : null}
-                {!day && data?.settlements.length ? (
+                {!day && !receivableView && data?.settlements.length ? (
                   <>
                     <Text variant="titleMedium">Revenue received</Text>
                     {data.settlements.map((p) => (
@@ -867,11 +996,15 @@ export function OwnerFinanceScreen({
                   </>
                 ) : null}
                 <Text variant="titleMedium" style={s.space}>
-                  {day
-                    ? mode === 'commission'
-                      ? 'Booking-wise Commission Details'
-                      : 'Booking-wise Details'
-                    : 'Date-wise Settlement'}
+                  {receivableView
+                    ? 'Bookings awaiting settlement'
+                    : day
+                      ? mode === 'commission'
+                        ? 'Booking-wise Commission Details'
+                        : 'Booking-wise Details'
+                      : mode === 'revenue'
+                        ? 'Receivable by booking date'
+                        : 'Date-wise Settlement'}
                 </Text>
               </>
             )}
@@ -905,7 +1038,17 @@ export function OwnerFinanceScreen({
               <Icon source="chevron-right" color={c.primary} size={24} />
             </Pressable>
           ) : item.booking ? (
-            <View style={s.row}>
+            <Pressable
+              style={s.row}
+              accessibilityRole="button"
+              accessibilityLabel={`View booking ${item.booking.bookingCode}`}
+              onPress={() =>
+                router.push({
+                  pathname: '/(app)/bookings/[id]',
+                  params: { id: item.booking!.id, readOnly: 'true' },
+                })
+              }
+            >
               {item.booking.thumbnail ? (
                 <Image source={{ uri: item.booking.thumbnail }} style={s.thumbnail} />
               ) : (
@@ -925,6 +1068,9 @@ export function OwnerFinanceScreen({
                   })}
                 </Text>
                 <Text style={s.muted}>{item.booking.status.replace(/_/g, ' ')}</Text>
+                {mode === 'revenue' && item.booking.settledAmount ? (
+                  <Text style={s.muted}>Already settled: {money(item.booking.settledAmount)}</Text>
+                ) : null}
               </View>
               <View style={s.right}>
                 <Text
@@ -935,8 +1081,8 @@ export function OwnerFinanceScreen({
                       : undefined
                   }
                 >
-                  {mode === 'revenue' && Number(item.booking.receivedAmount ?? 0) > 0
-                    ? receivedAmount(item.booking.receivedAmount)
+                  {mode === 'revenue'
+                    ? money(item.booking.payableAmount)
                     : money(item.booking.amount)}
                 </Text>
                 {mode === 'commission' ? (
@@ -948,15 +1094,19 @@ export function OwnerFinanceScreen({
                       item.booking.paymentStatus === 'FULLY_PAID' ? c.success : c.warning
                     }
                   >
-                    {item.booking.paymentStatus === 'FULLY_PAID'
-                      ? 'Paid'
-                      : item.booking.paymentStatus === 'PAY_AT_LODGE'
-                        ? 'Pay at Lodge'
-                        : item.booking.paymentStatus.replace(/_/g, ' ')}
+                    {mode === 'revenue'
+                      ? item.booking.settlementStatus === 'PARTIALLY_SETTLED'
+                        ? 'Partly settled'
+                        : 'Unsettled'
+                      : item.booking.paymentStatus === 'FULLY_PAID'
+                        ? 'Paid'
+                        : item.booking.paymentStatus === 'PAY_AT_LODGE'
+                          ? 'Pay at Lodge'
+                          : item.booking.paymentStatus.replace(/_/g, ' ')}
                   </Chip>
                 )}
               </View>
-            </View>
+            </Pressable>
           ) : null
         }
         ListEmptyComponent={
@@ -970,7 +1120,9 @@ export function OwnerFinanceScreen({
             <Text style={s.notice}>
               {isOffline
                 ? 'Financial records require a connection.'
-                : 'No bookings for this period.'}
+                : mode === 'revenue'
+                  ? 'No revenue remains receivable for this period.'
+                  : 'No bookings for this period.'}
             </Text>
           ) : null
         }
@@ -981,13 +1133,26 @@ export function OwnerFinanceScreen({
               {data ? (
                 <>
                   <View style={[s.row, s.pink]}>
+                    <Pressable
+                      style={s.flex}
+                      accessibilityRole={mode === 'revenue' ? 'button' : undefined}
+                      disabled={mode !== 'revenue' || loading || isOffline}
+                      onPress={openReceivableBookings}
+                    >
+                      <Text>{mode === 'revenue' ? 'Receivable Bookings' : 'Total Bookings'}</Text>
+                      <Text variant="titleLarge">
+                        {mode === 'revenue'
+                          ? (data.balance.receivableBookings ?? '—')
+                          : data.summary.bookings}
+                      </Text>
+                    </Pressable>
                     <View style={s.flex}>
-                      <Text>Total Bookings</Text>
-                      <Text variant="titleLarge">{data.summary.bookings}</Text>
-                    </View>
-                    <View style={s.flex}>
-                      <Text>Total Revenue</Text>
-                      <Text style={s.amount}>{money(data.summary.revenue)}</Text>
+                      <Text>{mode === 'revenue' ? 'Revenue Receivable' : 'Total Revenue'}</Text>
+                      <Text style={s.amount}>
+                        {money(
+                          mode === 'revenue' ? data.balance.ownerPayable : data.summary.revenue,
+                        )}
+                      </Text>
                     </View>
                   </View>
                   {mode === 'commission' ? (
@@ -999,7 +1164,9 @@ export function OwnerFinanceScreen({
                     </Button>
                     <Text style={s.flex}>Page {page}</Text>
                     <Button
-                      disabled={page * 30 >= data.totalItems || loading}
+                      disabled={
+                        page * 30 >= (day || receivableView ? data.totalItems : (data.dayTotalItems ?? data.totalItems)) || loading
+                      }
                       onPress={() => setPage(page + 1)}
                     >
                       Next
@@ -1140,7 +1307,15 @@ const s = StyleSheet.create({
   content: { padding: 16, gap: 10, paddingBottom: 40 },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
   dateFilters: { flexDirection: 'row', gap: 5, marginBottom: 12 },
-  dateFilter: { flex: 1, minHeight: 38, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 5, borderRadius: 18, backgroundColor: '#FAEDF0' },
+  dateFilter: {
+    flex: 1,
+    minHeight: 38,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 5,
+    borderRadius: 18,
+    backgroundColor: '#FAEDF0',
+  },
   dateFilterActive: { backgroundColor: c.primary },
   dateFilterText: { color: c.primary, fontSize: 12, fontWeight: '500' },
   row: {
@@ -1163,6 +1338,9 @@ const s = StyleSheet.create({
     backgroundColor: 'white',
     marginBottom: 12,
   },
+  commissionTiles: { alignItems: 'stretch' },
+  commissionTile: { marginBottom: 0 },
+  commissionTileTitle: { minHeight: 48 },
   pink: { backgroundColor: '#FBE7E9' },
   success: { backgroundColor: c.successSoft },
   flex: { flex: 1 },

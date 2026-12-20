@@ -1,27 +1,16 @@
 'use client';
 
-import type {
-  BookingReportRow,
-  CommissionSummary,
-  LodgeCommissionFinanceReport,
-} from '@tuljai/types';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LodgeCommissionFinanceReport, LodgeFinancialPage } from '@tuljai/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   createLodgeCommissionSettlement,
   getLodgeCommissionFinanceReport,
-  listBookingReport,
-  listCommissionReport,
   listLodgeCommissionOverview,
   voidLodgeCommissionTransaction,
 } from '../../../src/api/admin-bi-api';
-import {
-  buildLodgeRankings,
-  groupRevenueByDate,
-  sumCommission,
-  sumRevenue,
-  toCurrency,
-} from '../../../src/business-intelligence/bi-utils';
+import { apiClient } from '../../../src/api/client';
+import { toCurrency } from '../../../src/business-intelligence/bi-utils';
 import { FinanceStyles } from '../../../src/components/finance/FinanceStyles';
 import {
   FinBanners,
@@ -36,12 +25,12 @@ import {
   SettlementHistoryTable,
 } from '../../../src/components/finance/FinanceUi';
 import type { SettlementFormValues } from '../../../src/components/finance/FinanceUi';
+import { LodgeRevenueLedger } from '../../../src/components/finance/LodgeRevenueLedger';
 import { RevenueSettlementPanel } from '../../../src/components/finance/RevenueSettlementPanel';
 import { PermissionGate } from '../../../src/components/PermissionGate';
 
 export default function AdminRevenuePage() {
-  const [rows, setRows] = useState<BookingReportRow[]>([]);
-  const [commissions, setCommissions] = useState<CommissionSummary[]>([]);
+  const [ledger, setLedger] = useState<LodgeFinancialPage | null>(null);
   const [lodgeNames, setLodgeNames] = useState<Map<string, string>>(new Map());
   const [selectedLodgeId, setSelectedLodgeId] = useState<string | null>(null);
   const [selectedReport, setSelectedReport] = useState<LodgeCommissionFinanceReport | null>(null);
@@ -49,16 +38,18 @@ export default function AdminRevenuePage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const reportRevision = useRef(0);
+  const [financeRevision, setFinanceRevision] = useState(0);
 
   const load = useCallback(async () => {
+    setFinanceRevision((value) => value + 1);
     setErrorMessage(null);
     try {
-      const [bookingResponse, commissionResponse] = await Promise.all([
-        listBookingReport({ limit: 300 }),
-        listCommissionReport(),
-      ]);
-      setRows(bookingResponse.items);
-      setCommissions(commissionResponse);
+      setLedger(null);
+      setLedger(
+        await apiClient.get<LodgeFinancialPage>('/admin/finance/lodge-revenue', {
+          params: { limit: 1 },
+        }),
+      );
     } catch {
       setErrorMessage('Revenue data could not be loaded.');
     }
@@ -75,11 +66,10 @@ export default function AdminRevenuePage() {
     void load();
   }, [load]);
 
-  const rankings = useMemo(() => buildLodgeRankings(rows, commissions), [commissions, rows]);
-  const revenueByDate = useMemo(() => groupRevenueByDate(rows), [rows]);
-  const revenue = sumRevenue(rows);
-  const commission = sumCommission(rows);
-  const dailyRows = Object.entries(revenueByDate).slice(0, 12);
+  const rankings = ledger?.analytics.lodges ?? [];
+  const dailyRows = (ledger?.analytics.daily ?? []).map(
+    (day) => [day.date, Number(day.revenue)] as const,
+  );
   const maxDaily = Math.max(...dailyRows.map(([, value]) => value), 1);
   const lodgeLabel = (lodgeId: string) => lodgeNames.get(lodgeId) ?? lodgeId;
 
@@ -140,46 +130,29 @@ export default function AdminRevenuePage() {
               Refresh
             </button>
           }
-          description="Revenue estimates, commission estimates, and lodge-level receivable/payable views with detailed transaction and settlement accounting."
+          description="Verified lodge revenue, commission, and settlements with booking-level ledger records."
           eyebrow="Revenue Intelligence"
           title="Revenue dashboard"
         />
         <FinBanners error={errorMessage} message={actionMessage} />
 
-        <section aria-label="Revenue totals" className="fin-kpis">
-          <FinKpi
-            icon="money"
-            label="Revenue estimate"
-            meta={`${rows.length} bookings in report`}
-            tone="blue"
-            value={toCurrency(revenue)}
-          />
-          <FinKpi
-            icon="percent"
-            label="Commission earned"
-            meta="Estimated from bookings"
-            tone="green"
-            value={toCurrency(commission)}
-          />
-          <FinKpi
-            icon="receipt"
-            label="Average booking value"
-            meta="Revenue per booking"
-            tone="orange"
-            value={toCurrency(rows.length ? revenue / rows.length : 0)}
-          />
-          <FinKpi
-            icon="bank"
-            label="Commission receivable"
-            meta="Owed by lodges"
-            tone="purple"
-            value={toCurrency(commission)}
-          />
-        </section>
+        <LodgeRevenueLedger
+          revision={financeRevision}
+          onChanged={() => {
+            void load();
+            if (selectedLodgeId) void openReport(selectedLodgeId);
+          }}
+        />
 
         <section className="fin-split">
           <FinPanel sub="Most recent days in the report" title="Daily revenue">
-            {dailyRows.length === 0 ? (
+            {!ledger ? (
+              <p role="status">
+                {errorMessage
+                  ? 'Revenue unavailable. Refresh to retry.'
+                  : 'Loading verified revenue…'}
+              </p>
+            ) : dailyRows.length === 0 ? (
               <p className="fin-empty">No revenue recorded yet.</p>
             ) : (
               <div className="fin-bars">
@@ -196,15 +169,37 @@ export default function AdminRevenuePage() {
             )}
           </FinPanel>
 
-          <FinPanel sub="Totals from the booking report" title="Revenue foundations">
+          <FinPanel
+            sub="Verified financial ledger, booked dates in IST"
+            title="Revenue foundations"
+          >
             <FinKv
               rows={[
-                { label: 'Revenue today', value: 'Daily endpoint required' },
-                { label: 'Revenue yesterday', value: 'Daily endpoint required' },
-                { label: 'Weekly revenue', value: toCurrency(revenue) },
-                { label: 'Monthly revenue', value: toCurrency(revenue) },
-                { label: 'Yearly estimate', value: 'Forecast endpoint required' },
-                { label: 'Top revenue cities', value: 'Multi-city report required' },
+                {
+                  label: 'Average booking value',
+                  value: ledger ? formatMoney(ledger.summary.averageBookingValue) : '—',
+                },
+                {
+                  label: 'Revenue today',
+                  value: ledger ? formatMoney(ledger.analytics.today) : '—',
+                },
+                {
+                  label: 'Revenue yesterday',
+                  value: ledger ? formatMoney(ledger.analytics.yesterday) : '—',
+                },
+                { label: 'Last 7 days', value: ledger ? formatMoney(ledger.analytics.week) : '—' },
+                {
+                  label: 'Revenue this month',
+                  value: ledger ? formatMoney(ledger.analytics.month) : '—',
+                },
+                {
+                  label: 'Revenue generated, all dates',
+                  value: ledger ? formatMoney(ledger.summary.generated) : '—',
+                },
+                {
+                  label: 'Remaining payable, all dates',
+                  value: ledger ? formatMoney(ledger.summary.payable) : '—',
+                },
               ]}
             />
           </FinPanel>
@@ -214,7 +209,13 @@ export default function AdminRevenuePage() {
           sub="Open a lodge to see booking revenue, commission rule, receivable, outstanding payable, settlements, and every ledger transaction."
           title="Lodge commission report"
         >
-          {rankings.length === 0 ? (
+          {!ledger ? (
+            <p role="status">
+              {errorMessage
+                ? 'Lodge records unavailable. Refresh to retry.'
+                : 'Loading lodge financial records…'}
+            </p>
+          ) : rankings.length === 0 ? (
             <p className="fin-empty">No lodge revenue to report yet.</p>
           ) : (
             <div className="fin-scroll">
@@ -235,8 +236,8 @@ export default function AdminRevenuePage() {
                         <b>{lodgeLabel(row.lodgeId)}</b>
                       </td>
                       <td className="fin-num">{row.bookings}</td>
-                      <td className="fin-num">{toCurrency(row.revenue)}</td>
-                      <td className="fin-num">{toCurrency(row.commission)}</td>
+                      <td className="fin-num">{formatMoney(row.revenue)}</td>
+                      <td className="fin-num">{formatMoney(row.commission)}</td>
                       <td className="fin-num">
                         <button
                           className="fin-btn fin-btn-sm fin-btn-soft"
@@ -256,6 +257,14 @@ export default function AdminRevenuePage() {
 
         {selectedLodgeId ? (
           <section aria-label="Detailed lodge commission report" className="fin-stack">
+            <LodgeRevenueLedger
+              lodgeId={selectedLodgeId ?? undefined}
+              revision={financeRevision}
+              onChanged={() => {
+                void load();
+                void openReport(selectedLodgeId);
+              }}
+            />
             {reportLoading ? <div aria-label="Loading" className="fin-skeleton" /> : null}
             {selectedReport ? (
               <>
@@ -318,11 +327,12 @@ export default function AdminRevenuePage() {
 
                 <RevenueSettlementPanel
                   key={selectedReport.lodgeId}
-                  onUpdate={(updated) =>
+                  onUpdate={(updated) => {
                     setSelectedReport((current) =>
                       current?.lodgeId === updated.lodgeId ? updated : current,
-                    )
-                  }
+                    );
+                    void load();
+                  }}
                   report={selectedReport}
                 />
 
@@ -334,7 +344,7 @@ export default function AdminRevenuePage() {
                     sub="Allocated against the oldest outstanding commission first"
                     title="Record settlement"
                   >
-                    <SettlementForm onSubmit={submitSettlement} />
+                    <SettlementForm onSubmit={submitSettlement} requireEvidence />
                   </FinPanel>
                 </section>
 
@@ -354,7 +364,13 @@ export default function AdminRevenuePage() {
         ) : null}
 
         <FinPanel sub="Ranked by revenue score" title="Top revenue lodges">
-          {rankings.length === 0 ? (
+          {!ledger ? (
+            <p role="status">
+              {errorMessage
+                ? 'Lodge rankings unavailable. Refresh to retry.'
+                : 'Loading lodge rankings…'}
+            </p>
+          ) : rankings.length === 0 ? (
             <p className="fin-empty">No lodge revenue to report yet.</p>
           ) : (
             <div className="fin-scroll">
@@ -375,9 +391,9 @@ export default function AdminRevenuePage() {
                         <b>{lodgeLabel(row.lodgeId)}</b>
                       </td>
                       <td className="fin-num">{row.bookings}</td>
-                      <td className="fin-num">{toCurrency(row.revenue)}</td>
-                      <td className="fin-num">{toCurrency(row.commission)}</td>
-                      <td className="fin-num">{Math.round(row.score)}</td>
+                      <td className="fin-num">{formatMoney(row.revenue)}</td>
+                      <td className="fin-num">{formatMoney(row.commission)}</td>
+                      <td className="fin-num">{Math.round(Number(row.score))}</td>
                     </tr>
                   ))}
                 </tbody>
