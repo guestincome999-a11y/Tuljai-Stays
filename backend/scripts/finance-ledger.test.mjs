@@ -24,6 +24,7 @@ const {
 } = require('../src/modules/lodges/commission-finance.service.ts');
 const { FinancialQueryDto } = require('../src/modules/lodges/dto/financial-query.dto.ts');
 const { paise, rupees } = require('../src/modules/lodges/finance-money.ts');
+const { FinanceTrashService } = require('../src/modules/lodges/finance-trash.service.ts');
 const { LodgeAccessService } = require('../src/modules/lodges/lodge-access.service.ts');
 const { RoomsService } = require('../src/modules/rooms/rooms.service.ts');
 const { AuditLogService } = require('../src/shared/audit/audit-log.service.ts');
@@ -523,6 +524,85 @@ test(
         },
       );
       await t.test(
+        'confirmed test Trash excludes its money, preserves other bookings and restores safely',
+        async () => {
+          const f = await fixture();
+          await db.$executeRaw`UPDATE lodge_commission_ledger SET status='VOIDED',voided_at=CURRENT_TIMESTAMP WHERE booking_id=${f.booking.id}::uuid`;
+          const { id: ignored, ...copy } = f.booking;
+          assert.ok(ignored);
+          const real = await db.booking.create({
+            data: {
+              ...copy,
+              id: randomUUID(),
+              bookingCode: randomUUID(),
+              totalAmount: '500.00',
+              checkInDate: new Date('2099-02-01'),
+              checkOutDate: new Date('2099-02-03'),
+            },
+          });
+          await db.paymentCollection.create({
+            data: {
+              bookingId: real.id,
+              amount: '500.00',
+              method: 'ONLINE',
+              status: 'PAID',
+              paidAt: new Date(),
+            },
+          });
+          const [payout] =
+            await db.$queryRaw`INSERT INTO lodge_revenue_settlements(lodge_id,amount,idempotency_key,payment_method,reference) VALUES(${f.lodge.id}::uuid,200,${randomUUID()}::uuid,'BANK_TRANSFER','synthetic-test-payout') RETURNING id`;
+          await pg.query(
+            "SELECT set_config('tuljai.trash_lodge_id',$1,false),set_config('tuljai.trash_booking_ids',$2,false),set_config('tuljai.trash_payout_ids',$3,false)",
+            [f.lodge.id, JSON.stringify([f.booking.id]), JSON.stringify([payout.id])],
+          );
+          const archive = readFileSync(
+            new URL('./archive-confirmed-test-finance.sql', import.meta.url),
+            'utf8',
+          );
+          await pg.exec(archive);
+          await pg.exec(archive);
+          const a = await report(f);
+          assert.equal(a.summary.payable, '450.00');
+          assert.equal(a.summary.receivableBookings, 1);
+          assert.equal(a.reconciliation.status, 'VERIFIED');
+          assert.equal(a.items[0].bookingId, real.id);
+          assert.equal(await db.paymentCollection.count({ where: { bookingId: f.booking.id } }), 1);
+          assert((await db.booking.findUniqueOrThrow({ where: { id: f.booking.id } })).deletedAt);
+          await finance.createRevenueSettlement(
+            f.lodge.id,
+            {
+              amount: 100,
+              paymentMethod: 'BANK_TRANSFER',
+              reference: 'synthetic-active-payout',
+              idempotencyKey: randomUUID(),
+            },
+            f.admin.id,
+          );
+          assert.equal((await report(f)).summary.payable, '350.00');
+          const trash = new FinanceTrashService(db, access, { publishToLodge() {} });
+          const q = Object.assign(new FinancialQueryDto(), { lodgeId: f.lodge.id });
+          assert.equal((await trash.list(f.admin, q)).totalItems, 2);
+          await assert.rejects(trash.list(f.owner, q), /Administrator/);
+          const [bookingTrash] =
+            await db.$queryRaw`SELECT id FROM finance_trash WHERE booking_id=${f.booking.id}::uuid`;
+          await assert.rejects(trash.restore(bookingTrash.id, f.owner), /Administrator/);
+          await trash.restore(bookingTrash.id, f.admin);
+          await trash.restore(bookingTrash.id, f.admin);
+          assert.equal((await report(f)).summary.payable, '1350.00');
+          const [payoutTrash] =
+            await db.$queryRaw`SELECT id FROM finance_trash WHERE revenue_settlement_id=${payout.id}::uuid`;
+          await trash.restore(payoutTrash.id, f.admin);
+          assert.equal((await report(f)).summary.payable, '1150.00');
+          assert.equal((await trash.list(f.admin, q)).totalItems, 0);
+          assert.equal(
+            await db.auditLog.count({
+              where: { action: 'TEST_FINANCE_RESTORED', entityId: bookingTrash.id },
+            }),
+            1,
+          );
+        },
+      );
+      await t.test(
         'booking-period filtering uses IST and summaries include every page',
         async () => {
           const f = await fixture();
@@ -601,7 +681,13 @@ test(
         const f = await fixture({ method: 'PAY_AT_LODGE' });
         await finance.createSettlement(
           f.lodge.id,
-          { amount: 100, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID(), reference: 'TEST-CREDIT-RECEIPT', notes: 'Verified synthetic receipt' },
+          {
+            amount: 100,
+            paymentMethod: 'BANK_TRANSFER',
+            idempotencyKey: randomUUID(),
+            reference: 'TEST-CREDIT-RECEIPT',
+            notes: 'Verified synthetic receipt',
+          },
           f.admin.id,
         );
         await db.booking.update({ where: { id: f.booking.id }, data: { status: 'CANCELLED' } });

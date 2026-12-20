@@ -75,12 +75,12 @@ export class LodgeCommissionFinanceService {
           Omit<RevenueSettlementDetail, 'bookings' | 'totalItems' | 'page'>[]
         >`
         SELECT id,amount::text,commission_deducted::text AS "commissionDeducted",reference,settled_at::text AS "settledAt",payment_method AS "paymentMethod",bank_name AS "bankName",account_last4 AS "accountLast4"
-        FROM lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
+        FROM active_lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
         if (!settlement) throw new NotFoundException('Revenue settlement not found.');
         const bookings = await tx.$queryRaw<RevenueSettlementDetail['bookings']>`
         SELECT b.id AS "bookingId",b.booking_code AS "bookingCode",
           COALESCE((SELECT SUM(ca.amount) FROM lodge_commission_settlement_allocations ca JOIN lodge_commission_ledger cl ON cl.id=ca.ledger_id
-            JOIN lodge_revenue_settlements s ON s.commission_settlement_id=ca.settlement_id WHERE s.id=${id}::uuid AND cl.booking_id=b.id),0)::text AS commission
+            JOIN active_lodge_revenue_settlements s ON s.commission_settlement_id=ca.settlement_id WHERE s.id=${id}::uuid AND cl.booking_id=b.id),0)::text AS commission
         FROM lodge_revenue_settlement_allocations a JOIN bookings b ON b.id=a.booking_id
         WHERE a.settlement_id=${id}::uuid ORDER BY a.created_at,a.id LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`;
         const [count] = await tx.$queryRaw<
@@ -123,8 +123,10 @@ export class LodgeCommissionFinanceService {
         );
         const issues = await this.reconciliation(tx, lodgeId);
         const [paid] = await tx.$queryRaw<{ amount: string; lastPaymentAt: string | null }[]>`
-        SELECT COALESCE(SUM(amount),0)::text AS amount,MAX(settled_at)::text AS "lastPaymentAt" FROM lodge_commission_settlements
-        WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET'`;
+        SELECT COALESCE(SUM(a.amount),0)::text AS amount,MAX(s.settled_at)::text AS "lastPaymentAt" FROM lodge_commission_settlements s
+        JOIN lodge_commission_settlement_allocations a ON a.settlement_id=s.id JOIN lodge_commission_ledger l ON l.id=a.ledger_id
+        JOIN lodge_booking_financials f ON f.booking_id=l.booking_id
+        WHERE s.lodge_id=${lodgeId}::uuid AND s.payment_method<>'REVENUE_OFFSET'`;
         return {
           lodgeName: lodge.name,
           reconciliation: {
@@ -294,7 +296,7 @@ export class LodgeCommissionFinanceService {
           CASE WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED' WHEN f.gross_paise=0 AND f.online_paise>f.refund_paise THEN 'HELD_FOR_REVIEW'
             WHEN f.settled_paise>0 AND f.payable_paise>0 THEN 'PARTIALLY_SETTLED' WHEN f.settled_paise>0 THEN 'SETTLED' ELSE 'UNSETTLED' END AS "settlementStatus",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'reference',s.reference,'amountPaise',a.amount_paise::text,'settledAt',s.settled_at) ORDER BY s.settled_at)
-            FROM lodge_revenue_settlement_allocations a JOIN lodge_revenue_settlements s ON s.id=a.settlement_id WHERE a.booking_id=b.id),'[]') AS "settlementReferences",
+            FROM lodge_revenue_settlement_allocations a JOIN active_lodge_revenue_settlements s ON s.id=a.settlement_id WHERE a.booking_id=b.id),'[]') AS "settlementReferences",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'kind',e.kind,'amountPaise',e.amount_paise::text,'sourceType',e.source_type,'sourceId',e.source_id,'originalEntryId',e.original_entry_id,'occurredAt',e.occurred_at) ORDER BY e.occurred_at,e.id)
             FROM lodge_financial_entries e WHERE e.booking_id=b.id),'[]') AS entries
         FROM lodge_booking_financials f JOIN bookings b ON b.id=f.booking_id JOIN lodges lo ON lo.id=f.lodge_id
@@ -375,9 +377,9 @@ export class LodgeCommissionFinanceService {
         (COALESCE(SUM(f.pending_paise),0)/100.0)::numeric(16,2)::text AS pending,
         (COALESCE(SUM(f.refund_paise),0)/100.0)::numeric(16,2)::text AS refunds,
         ((COALESCE(SUM(f.settled_paise),0)+COALESCE((SELECT SUM(ROUND(s.amount*100)-COALESCE((SELECT SUM(a.amount_paise) FROM lodge_revenue_settlement_allocations a WHERE a.settlement_id=s.id),0))
-          FROM lodge_revenue_settlements s WHERE s.lodge_id IN (SELECT DISTINCT f.lodge_id FROM lodge_booking_financials f ${where})),0))/100.0)::numeric(16,2)::text AS settled,
+          FROM active_lodge_revenue_settlements s WHERE s.lodge_id IN (SELECT DISTINCT f.lodge_id FROM lodge_booking_financials f ${where})),0))/100.0)::numeric(16,2)::text AS settled,
         ((COALESCE(SUM(f.payable_paise),0)-COALESCE((SELECT SUM(ROUND(s.amount*100)-COALESCE((SELECT SUM(a.amount_paise) FROM lodge_revenue_settlement_allocations a WHERE a.settlement_id=s.id),0))
-          FROM lodge_revenue_settlements s WHERE s.lodge_id IN (SELECT DISTINCT f.lodge_id FROM lodge_booking_financials f ${where})),0))/100.0)::numeric(16,2)::text AS payable,
+          FROM active_lodge_revenue_settlements s WHERE s.lodge_id IN (SELECT DISTINCT f.lodge_id FROM lodge_booking_financials f ${where})),0))/100.0)::numeric(16,2)::text AS payable,
         (COALESCE(SUM(GREATEST(-f.payable_paise,0)),0)/100.0)::numeric(16,2)::text AS recovery,
         COUNT(*) FILTER(WHERE f.payable_paise>0)::int AS "receivableBookings",
         COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM lodge_financial_entries e WHERE e.booking_id=f.booking_id))::int AS bookings
@@ -397,8 +399,8 @@ export class LodgeCommissionFinanceService {
         UNION ALL SELECT 'COMMISSION_OVER_APPLIED',COUNT(*)::int FROM scoped f WHERE f.deducted_paise>f.commission_paise
         UNION ALL SELECT 'RECOVERY_REQUIRED',COUNT(*)::int FROM scoped f WHERE f.payable_paise<0
         UNION ALL SELECT 'COMMISSION_RULE_DRIFT',COUNT(*)::int FROM scoped f JOIN bookings b ON b.id=f.booking_id
-          WHERE f.commission_paise>0 AND f.commission_paise<>ROUND(COALESCE(b.commission_amount,0)*100)
-        UNION ALL SELECT 'UNALLOCATED_LEGACY_SETTLEMENT',COUNT(*)::int FROM lodge_revenue_settlements s
+          WHERE f.commission_paise>f.reversal_paise AND f.commission_paise<>ROUND(COALESCE(b.commission_amount,0)*100)
+        UNION ALL SELECT 'UNALLOCATED_LEGACY_SETTLEMENT',COUNT(*)::int FROM active_lodge_revenue_settlements s
           WHERE (${lodgeId ?? null}::uuid IS NULL OR s.lodge_id=${lodgeId ?? null}::uuid)
           AND ROUND(s.amount*100)<>COALESCE((SELECT SUM(a.amount_paise) FROM lodge_revenue_settlement_allocations a WHERE a.settlement_id=s.id),0)
         UNION ALL SELECT 'REFUND_REFERENCE_MISSING',COUNT(*)::int FROM booking_refunds r JOIN scoped f ON f.booking_id=r.booking_id
@@ -432,7 +434,7 @@ export class LodgeCommissionFinanceService {
     });
     const settlements = await this.prisma.$queryRaw<OwnerFinancePage['settlements']>`
       SELECT id,amount::text,reference,to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",commission_deducted::text AS "commissionDeducted"
-      FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid
+      FROM active_lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid
         AND (${query.startDate ?? null}::date IS NULL OR settled_at>=(${query.startDate ?? null}::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
         AND (${query.endDate ?? null}::date IS NULL OR settled_at<(( ${query.endDate ?? null}::date+1)::timestamp AT TIME ZONE 'Asia/Kolkata'))
       ORDER BY settled_at DESC,id DESC LIMIT 100`;
@@ -464,8 +466,10 @@ export class LodgeCommissionFinanceService {
     const [commissionPaid] = await this.prisma.$queryRaw<
       { amount: string; lastPaymentAt: string | null }[]
     >`
-      SELECT COALESCE(SUM(amount),0)::text AS amount,MAX(settled_at)::text AS "lastPaymentAt" FROM lodge_commission_settlements
-      WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET'`;
+      SELECT COALESCE(SUM(a.amount),0)::text AS amount,MAX(s.settled_at)::text AS "lastPaymentAt" FROM lodge_commission_settlements s
+      JOIN lodge_commission_settlement_allocations a ON a.settlement_id=s.id JOIN lodge_commission_ledger l ON l.id=a.ledger_id
+      JOIN lodge_booking_financials f ON f.booking_id=l.booking_id
+      WHERE s.lodge_id=${lodgeId}::uuid AND s.payment_method<>'REVENUE_OFFSET'`;
     return {
       lodgeName: lodge.name,
       commissionCheckoutAvailable: false,
@@ -582,6 +586,7 @@ export class LodgeCommissionFinanceService {
             b.check_out_date::text AS "checkOutDate"
           FROM lodge_commission_ledger l
           INNER JOIN bookings b ON b.id = l.booking_id
+          INNER JOIN lodge_booking_financials f ON f.booking_id = b.id
           LEFT JOIN (
             SELECT ledger_id, SUM(amount) AS allocated_amount
             FROM lodge_commission_settlement_allocations
@@ -610,7 +615,7 @@ export class LodgeCommissionFinanceService {
           SELECT id, amount::text, payment_method AS "paymentMethod", reference, notes,
             settled_by_user_id AS "settledByUserId", settled_at::text AS "settledAt",
             created_at::text AS "createdAt"
-          FROM lodge_revenue_settlements WHERE lodge_id = ${lodgeId}::uuid
+          FROM active_lodge_revenue_settlements WHERE lodge_id = ${lodgeId}::uuid
           ORDER BY settled_at DESC, id DESC
         `),
           this.reconciliation(tx, lodgeId),
@@ -690,7 +695,9 @@ export class LodgeCommissionFinanceService {
     );
     const [extra] = await tx.$queryRaw<{ voided: string; totalSettlements: string }[]>`
       SELECT (COALESCE((SELECT SUM(reversal_paise) FROM lodge_booking_financials WHERE lodge_id=${lodgeId}::uuid),0)/100.0)::numeric(16,2)::text AS voided,
-        COALESCE((SELECT SUM(amount) FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid),0)::text AS "totalSettlements"`;
+        COALESCE((SELECT SUM(a.amount) FROM lodge_commission_settlement_allocations a
+          JOIN lodge_commission_ledger l ON l.id=a.ledger_id JOIN lodge_booking_financials f ON f.booking_id=l.booking_id
+          WHERE l.lodge_id=${lodgeId}::uuid),0)::text AS "totalSettlements"`;
     return [
       {
         bookingRevenue: summary.generated,
@@ -712,7 +719,7 @@ export class LodgeCommissionFinanceService {
     );
     const [offset] = await tx.$queryRaw<
       { amount: string }[]
-    >`SELECT COALESCE(SUM(commission_deducted),0)::text AS amount FROM lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid`;
+    >`SELECT COALESCE(SUM(commission_deducted),0)::text AS amount FROM active_lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid`;
     const [onlinePending] = await tx.$queryRaw<{ amount: string }[]>`
       SELECT (COALESCE(SUM(pending_paise),0)/100.0)::numeric(16,2)::text AS amount FROM lodge_booking_financials
       WHERE lodge_id=${lodgeId}::uuid AND gross_paise>0`;

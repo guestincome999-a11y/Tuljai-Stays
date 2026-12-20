@@ -67,6 +67,7 @@ export function LodgeRevenueLedger({
   return (
     <div className="fin-stack">
       <div className="fin-form">
+        <Link className="fin-btn fin-btn-soft" href="/admin/finance/trash">Trash</Link>
         <label className="fin-field">
           <span>Booking date from (IST)</span>
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />

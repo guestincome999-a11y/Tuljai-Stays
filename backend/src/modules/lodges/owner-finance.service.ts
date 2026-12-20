@@ -94,17 +94,17 @@ export class OwnerFinanceService {
     const records = await this.prisma.$queryRaw<
       Omit<RevenueSettlementDetail, 'bookings' | 'totalItems' | 'page'>[]
     >`SELECT id,amount::text,commission_deducted::text AS "commissionDeducted",reference,
-      to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",bank_name AS "bankName",account_last4 AS "accountLast4" FROM lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
+      to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",bank_name AS "bankName",account_last4 AS "accountLast4" FROM active_lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
     if (!records[0]) throw new BadRequestException('Revenue settlement not found');
     const [bookings, counts] = await Promise.all([
       this.prisma.$queryRaw<
         RevenueSettlementDetail['bookings']
       >`SELECT b.id AS "bookingId",b.booking_code AS "bookingCode",a.amount::text AS commission
-        FROM lodge_revenue_settlements r JOIN lodge_commission_settlement_allocations a ON a.settlement_id=r.commission_settlement_id
+        FROM active_lodge_revenue_settlements r JOIN lodge_commission_settlement_allocations a ON a.settlement_id=r.commission_settlement_id
         JOIN lodge_commission_ledger l ON l.id=a.ledger_id JOIN bookings b ON b.id=l.booking_id WHERE r.id=${id}::uuid ORDER BY b.id LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
       this.prisma.$queryRaw<
         { count: number }[]
-      >`SELECT COUNT(*)::integer AS count FROM lodge_revenue_settlements r JOIN lodge_commission_settlement_allocations a ON a.settlement_id=r.commission_settlement_id WHERE r.id=${id}::uuid`,
+      >`SELECT COUNT(*)::integer AS count FROM active_lodge_revenue_settlements r JOIN lodge_commission_settlement_allocations a ON a.settlement_id=r.commission_settlement_id WHERE r.id=${id}::uuid`,
     ]);
     return { ...records[0], bookings, totalItems: counts[0]!.count, page };
   }
@@ -134,8 +134,12 @@ export class OwnerFinanceService {
         SELECT COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission}),0)::text AS payable,
           COUNT(*) FILTER (WHERE ${offlineCommission} AND ${dueCommission}>0)::integer AS bookings,
           COALESCE(SUM(${dueCommission}) FILTER (WHERE ${offlineCommission} AND l.eligible_at<date_trunc('month',now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'),0)::text AS "previousBalance",
-          (SELECT COALESCE(SUM(amount),0)::text FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS paid,
-          (SELECT to_char(MAX(settled_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM lodge_commission_settlements WHERE lodge_id=${lodgeId}::uuid AND payment_method<>'REVENUE_OFFSET') AS "lastPaymentAt"
+          (SELECT COALESCE(SUM(a.amount),0)::text FROM lodge_commission_settlements s JOIN lodge_commission_settlement_allocations a ON a.settlement_id=s.id
+            JOIN lodge_commission_ledger pl ON pl.id=a.ledger_id JOIN lodge_booking_financials f ON f.booking_id=pl.booking_id
+            WHERE s.lodge_id=${lodgeId}::uuid AND s.payment_method<>'REVENUE_OFFSET') AS paid,
+          (SELECT to_char(MAX(s.settled_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM lodge_commission_settlements s JOIN lodge_commission_settlement_allocations a ON a.settlement_id=s.id
+            JOIN lodge_commission_ledger pl ON pl.id=a.ledger_id JOIN lodge_booking_financials f ON f.booking_id=pl.booking_id
+            WHERE s.lodge_id=${lodgeId}::uuid AND s.payment_method<>'REVENUE_OFFSET') AS "lastPaymentAt"
         FROM lodge_commission_ledger l JOIN bookings b ON b.id=l.booking_id
         WHERE l.lodge_id=${lodgeId}::uuid AND l.status<>'VOIDED' AND b.deleted_at IS NULL
           AND public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text)
