@@ -304,7 +304,8 @@ export function CameraQrScannerScreen() {
                           : 'Loading payment details...'}
                     </Text>
                   )}
-                  {response?.booking.paymentStatus === 'PAY_AT_LODGE' ? (
+                  {response &&
+                  ['PAY_AT_LODGE', 'ADVANCE_PAID'].includes(response.booking.paymentStatus) ? (
                     <Button
                       mode="contained"
                       icon={response.booking.payAtLodgeCollectedAt ? 'check' : 'cash-check'}
@@ -495,7 +496,10 @@ function getPaymentGuidance(booking: Booking): PaymentGuidance {
       };
     case 'FULLY_PAID':
       return {
-        detail: 'Full payment received online. Nothing to collect from the guest.',
+        detail:
+          booking.paymentSnapshot?.mode === 'PARTIAL'
+            ? 'Advance paid online and remaining balance collected at lodge. Nothing to collect.'
+            : 'Full payment received online. Nothing to collect from the guest.',
         title: 'Paid Booking',
         tone: 'paid',
       };

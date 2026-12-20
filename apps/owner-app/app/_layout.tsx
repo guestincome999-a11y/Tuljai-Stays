@@ -12,10 +12,12 @@ import { OwnerPushNotifications } from '../src/notifications/OwnerPushNotificati
 import { OwnerAppProvider } from '../src/owner-ui/OwnerAppProvider';
 import { ownerTheme } from '../src/owner-ui/theme';
 import { RealtimeProvider } from '../src/realtime/realtime-provider';
+import { usePaymentConfiguration } from '../src/settings/usePaymentConfiguration';
 
 import '../global.css';
 
 export default function RootLayout() {
+  usePaymentConfiguration();
   const theme = ownerTheme;
 
   useDoubleBackToExit();

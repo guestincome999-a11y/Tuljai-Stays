@@ -284,9 +284,9 @@ export const bookingStatusText: Record<string, { hint: Bilingual; label: Bilingu
 };
 
 export const paymentStatusText: Record<string, Bilingual> = {
-  ADVANCE_PAID: { en: 'Paid online', mr: 'ऑनलाइन भरले' },
+  ADVANCE_PAID: { en: 'Partially paid', mr: 'अंशतः भरले' },
   FAILED: { en: 'Payment failed', mr: 'पेमेंट अयशस्वी' },
-  FULLY_PAID: { en: 'Paid online', mr: 'ऑनलाइन भरले' },
+  FULLY_PAID: { en: 'Fully paid', mr: 'पूर्ण भरले' },
   NOT_REQUIRED: { en: 'No payment needed', mr: 'पेमेंट आवश्यक नाही' },
   PAY_AT_LODGE: { en: 'Pay at lodge', mr: 'निवासात भरायचे' },
   PENDING: { en: 'Payment pending', mr: 'पेमेंट बाकी' },

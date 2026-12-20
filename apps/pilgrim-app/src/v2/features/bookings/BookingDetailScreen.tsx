@@ -184,10 +184,7 @@ export function BookingDetailScreen({
           <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text variant="heading">{t(myBookingsStrings.paymentTitle)}</Text>
             {booking.totalAmount ? (
-              <SummaryRow
-                label={t(myBookingsStrings.amountPaid)}
-                value={formatRupees(booking.totalAmount)}
-              />
+              <SummaryRow label="Total booking amount" value={formatRupees(booking.totalAmount)} />
             ) : null}
             <SummaryRow
               label={t(myBookingsStrings.paymentTitle)}
@@ -197,6 +194,9 @@ export function BookingDetailScreen({
                   : booking.paymentStatus
               }
             />
+            {booking.advanceAmount && Number(booking.advanceAmount) > 0 ? (
+              <SummaryRow label="Advance paid online" value={formatRupees(booking.advanceAmount)} />
+            ) : null}
             {booking.balanceAmount && Number(booking.balanceAmount) > 0 ? (
               <SummaryRow
                 label={t(myBookingsStrings.balance)}

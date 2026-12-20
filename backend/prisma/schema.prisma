@@ -690,6 +690,7 @@ model LodgePhoto {
 }
 
 model Booking {
+  paymentSnapshot       Json?               @map("payment_snapshot")
   id                    String              @id @default(uuid()) @db.Uuid
   bookingCode           String              @unique @map("booking_code")
   sourceLockId          String?             @unique @map("source_lock_id") @db.Uuid
@@ -804,6 +805,7 @@ model GuestIdProofUpload {
 }
 
 model BookingLock {
+  paymentSnapshot Json? @map("payment_snapshot")
   id            String            @id @default(uuid()) @db.Uuid
   lockCode      String            @unique @map("lock_code")
   checkoutAttemptKey String?      @map("checkout_attempt_key")

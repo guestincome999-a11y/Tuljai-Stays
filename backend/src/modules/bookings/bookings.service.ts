@@ -33,6 +33,12 @@ import {
   REFUND_MESSAGES,
 } from '../payments/refund-policy';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  paymentSnapshot,
+  readPaymentConfiguration,
+  retainsPartialAdvance,
+  snapshotPayment,
+} from '../settings/payment-configuration';
 
 import { BookingAvailabilityService } from './booking-availability.service';
 import { BookingHistoryService } from './booking-history.service';
@@ -101,7 +107,8 @@ export class BookingsService {
     user: AuthenticatedUser,
     roomTypeId: string,
   ): Promise<void> {
-    if (dto.paymentMethod !== 'ONLINE') throw new BadRequestException('Online payment is required');
+    if (!['ONLINE', 'PARTIAL'].includes(dto.paymentMethod))
+      throw new BadRequestException('Online payment is required');
     const roomType = await this.prisma.roomType.findUniqueOrThrow({ where: { id: roomTypeId } });
     if (
       dto.numberOfAdults > roomType.capacityAdults ||
@@ -132,6 +139,8 @@ export class BookingsService {
       throw new BadRequestException('Booking lock is invalid or expired');
     }
 
+    if (dto.paymentMethod === 'PARTIAL')
+      throw new BadRequestException('Partial bookings require a verified prepaid order');
     if (lock.providerOrderId)
       throw new BadRequestException('This hold requires prepaid payment confirmation');
     const prior = await this.prisma.booking.findUnique({
@@ -191,9 +200,25 @@ export class BookingsService {
       );
       if (!freshAvailability.available)
         throw new ConflictException('Room type is no longer available');
+      const terms = snapshotPayment(
+        await readPaymentConfiguration(tx),
+        dto.paymentMethod,
+        (
+          await calculateStayPrice(
+            tx,
+            lock.roomTypeId,
+            pricedRoomType.basePrice,
+            lock.checkInDate,
+            lock.checkOutDate,
+            pricedRoomType.festivalPrice,
+          )
+        ).toNumber(),
+      );
       const created = await tx.booking.create({
         data: {
           sourceLockId: lock.id,
+          paymentSnapshot: terms as unknown as Prisma.InputJsonValue,
+          balanceAmount: terms.lodgeAmount,
           bookingCode: await this.generateBookingCode(tx),
           checkInDate: lock.checkInDate,
           checkOutDate: lock.checkOutDate,
@@ -213,14 +238,7 @@ export class BookingsService {
           pilgrimUserId: user.id,
           roomTypeId: lock.roomTypeId,
           specialRequest: dto.specialRequest,
-          totalAmount: await calculateStayPrice(
-            tx,
-            lock.roomTypeId,
-            pricedRoomType.basePrice,
-            lock.checkInDate,
-            lock.checkOutDate,
-            pricedRoomType.festivalPrice,
-          ),
+          totalAmount: terms.totalAmount,
           totalGuests: dto.numberOfAdults + dto.numberOfChildren,
           guests: {
             create: {
@@ -288,6 +306,7 @@ export class BookingsService {
     db: Prisma.TransactionClient = this.prisma,
   ): Promise<{
     amount: number;
+    paymentSnapshot: Prisma.JsonValue;
     lockId: string;
     orderAmount: number | null;
     providerOrderId: string | null;
@@ -320,6 +339,7 @@ export class BookingsService {
     if (!availability.available) throw new ConflictException('Room type is no longer available');
 
     return {
+      paymentSnapshot: lock.paymentSnapshot,
       amount: (
         await calculateStayPrice(
           db,
@@ -454,7 +474,25 @@ export class BookingsService {
       },
     });
 
-    return bookings.map((booking) => this.toBooking(booking));
+    if (bookings.length === 0) return [];
+    const photos = await this.prisma.lodgePhoto.findMany({
+      where: {
+        lodgeId: { in: [...new Set(bookings.map((booking) => booking.lodgeId))] },
+        deletedAt: null,
+        approvalStatus: 'APPROVED',
+      },
+      orderBy: [{ isCover: 'desc' }, { sortOrder: 'asc' }, { id: 'asc' }],
+      select: { lodgeId: true, thumbnailUrl: true, fileUrl: true },
+    });
+    const covers = new Map<string, string>();
+    for (const photo of photos) {
+      if (!covers.has(photo.lodgeId))
+        covers.set(photo.lodgeId, photo.thumbnailUrl ?? photo.fileUrl);
+    }
+    return bookings.map((booking) => ({
+      ...this.toBooking(booking),
+      coverPhotoUrl: covers.get(booking.lodgeId) ?? null,
+    }));
   }
 
   public async getBookingById(id: string, user: AuthenticatedUser): Promise<Booking> {
@@ -561,7 +599,15 @@ export class BookingsService {
         const policy = parseCancellationPolicy(
           fresh.cancellationPolicy ?? setting?.value ?? DEFAULT_CANCELLATION_POLICY,
         );
-        const percent = admin ? 100 : refundPercent(policy, fresh.checkInDate, now);
+        const retainedAdvance = retainsPartialAdvance(
+          fresh.paymentSnapshot,
+          !admin && user.id === fresh.pilgrimUserId,
+        );
+        const percent = retainedAdvance
+          ? 0
+          : admin
+            ? 100
+            : refundPercent(policy, fresh.checkInDate, now);
         const deduction = dto.deductionPaise ?? 0;
         if (!Number.isSafeInteger(deduction) || deduction < 0)
           throw new BadRequestException('Invalid deduction amount');
@@ -638,6 +684,12 @@ export class BookingsService {
           supportTicketId: dto.supportTicketId ?? null,
           deductionReason: dto.deductionReason ?? null,
           settledCommissionReview: settledCommission,
+          nonRefundableAdvanceRetained: retainedAdvance
+            ? collections
+                .filter((c) => c.status === 'PAID')
+                .reduce((sum, c) => sum + moneyToPaise(c.amount), 0)
+            : 0,
+          retainedAdvanceAllocation: retainedAdvance ? 'REQUIRES_FINANCE_REVIEW' : null,
         };
         await tx.booking.update({
           data: {
@@ -646,6 +698,9 @@ export class BookingsService {
             cancelledByUserId: user.id,
             cancellationPolicy: metadata,
             status: 'CANCELLED',
+            ...(paymentSnapshot(fresh.paymentSnapshot)?.mode === 'PARTIAL'
+              ? { balanceAmount: 0 }
+              : {}),
           },
           where: { id },
         });
@@ -719,7 +774,8 @@ export class BookingsService {
     const policy = parseCancellationPolicy(
       booking.cancellationPolicy ?? setting?.value ?? DEFAULT_CANCELLATION_POLICY,
     );
-    const percent = refundPercent(policy, booking.checkInDate, new Date());
+    const retainedAdvance = retainsPartialAdvance(booking.paymentSnapshot, true);
+    const percent = retainedAdvance ? 0 : refundPercent(policy, booking.checkInDate, new Date());
     const collections = await this.prisma.paymentCollection.findMany({
       where: { bookingId: id, method: 'ONLINE', provider: 'RAZORPAY', status: 'PAID' },
     });
@@ -735,8 +791,9 @@ export class BookingsService {
       refundPercent: percent,
       amountPaise,
       currency: 'INR',
-      message:
-        'Final refund depends on captured payment and any earlier refunds. Refunds return to the original payment method within 5–7 business days after initiation.',
+      message: retainedAdvance
+        ? 'The accepted partial booking advance is non-refundable for voluntary pilgrim cancellation. The unpaid lodge balance will be cancelled.'
+        : 'Final refund depends on captured payment and any earlier refunds. Refunds return to the original payment method within 5–7 business days after initiation.',
     };
   }
 
@@ -761,7 +818,7 @@ export class BookingsService {
   ): Promise<Booking> {
     const result = await recordCashCollection(
       this.prisma,
-      (lodgeId) => this.lodgeAccessService.assertCanManageLodge(user, lodgeId),
+      (lodgeId, tx) => this.lodgeAccessService.assertCanManageLodge(user, lodgeId, tx),
       { bookingId: id, actorUserId: user.id, expectedAmount },
     );
     if (result.changed) this.notificationEventsService.paymentCollected(id, result.lodgeId);
@@ -1277,6 +1334,7 @@ export class BookingsService {
 
   private toBooking(booking: BookingWithRelations, maskContact = false): Booking {
     return {
+      paymentSnapshot: paymentSnapshot(booking.paymentSnapshot),
       cancelledAt: booking.cancelledAt?.toISOString() ?? null,
       refunds: ('refunds' in booking
         ? (booking.refunds as Array<Prisma.BookingRefundGetPayload<{ include: { history: true } }>>)

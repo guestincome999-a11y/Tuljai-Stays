@@ -575,6 +575,7 @@ test('signed webhook schedules captured payment recovery without an app callback
     leaseUntil: null,
     guestDetails: { lockCode: 'lock', guestName: 'Test Guest' },
     attempts: 0,
+    createdAt: new Date(),
     nextCheckAt: new Date(Date.now() + 3_600_000),
   };
   const inbox = new Map();

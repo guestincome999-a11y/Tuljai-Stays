@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { AuthenticatedUser } from '@tuljai/types';
-import { IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsIn, IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import type { FastifyRequest } from 'fastify';
 
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -46,6 +46,7 @@ class VerifyRazorpayPaymentDto {
 }
 
 class CreatePrepaidOrderDto {
+  @IsOptional() @IsIn(['ONLINE', 'PARTIAL']) paymentMethod?: 'ONLINE' | 'PARTIAL';
   @IsString()
   @MaxLength(64)
   lockCode!: string;
@@ -137,7 +138,11 @@ export class PaymentsController {
     @Body() dto: CreatePrepaidOrderDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.paymentsService.createPrepaidOrder(dto.lockCode, user);
+    return this.paymentsService.createPrepaidOrder(
+      dto.lockCode,
+      user,
+      dto.paymentMethod ?? 'ONLINE',
+    );
   }
 
   @UseGuards(JwtAuthGuard)

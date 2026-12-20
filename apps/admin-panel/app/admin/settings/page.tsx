@@ -1,6 +1,7 @@
 'use client';
 
 import type { SystemSetting } from '@tuljai/types';
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { listAdminSettings, updateAdminSetting } from '../../../src/api/admin-platform-control-api';
@@ -99,6 +100,7 @@ export default function AdminSettingsPage() {
           <div>
             <p className="eyebrow">Platform Control Center</p>
             <h2>System settings</h2>
+            <Link href="/admin/payment-settings">Manage payment modes and advance policy</Link>
             <p className="muted-copy">
               Control public configuration, booking timers, support links, app update behavior, and
               commission foundation without releasing a new app.

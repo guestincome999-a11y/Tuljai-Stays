@@ -93,6 +93,16 @@ export function BookingOutcomeScreen({
               {booking.paymentStatus === 'FULLY_PAID' ? 'Paid' : 'Total'}: ₹
               {booking.totalAmount ?? '—'}
             </Text>
+            {booking.paymentSnapshot?.mode === 'PARTIAL' ? (
+              <>
+                <Text>
+                  Advance paid online: ₹{Number(booking.advanceAmount ?? 0).toLocaleString('en-IN')}
+                </Text>
+                <Text>
+                  Remaining at lodge: ₹{Number(booking.balanceAmount ?? 0).toLocaleString('en-IN')}
+                </Text>
+              </>
+            ) : null}
           </View>
         ) : null}
         <Text

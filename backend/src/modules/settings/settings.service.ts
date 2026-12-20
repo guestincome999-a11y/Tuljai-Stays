@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import type { MultipartFile } from '@fastify/multipart';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { FeatureFlag, PromotionalBanner, SystemSetting } from '@tuljai/types';
+import type {
+  FeatureFlag,
+  PaymentConfiguration,
+  PromotionalBanner,
+  SystemSetting,
+} from '@tuljai/types';
 
 import { AuditLogService } from '../../shared/audit/audit-log.service';
 import {
@@ -14,14 +19,20 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { SupabaseStorageService } from '../storage/providers/supabase-storage.service';
 
-import type { UpdateFeatureFlagDto, UpdateSystemSettingDto } from './dto/settings.dto';
+import type {
+  UpdateFeatureFlagDto,
+  UpdatePaymentConfigurationDto,
+  UpdateSystemSettingDto,
+} from './dto/settings.dto';
+import { PAYMENT_CONFIGURATION_KEY, readPaymentConfiguration } from './payment-configuration';
 
 const DEFAULT_SETTINGS: SystemSetting[] = [
   {
     key: 'live_darshan_stream_url',
     description: 'HLS URL for the official Shri Tulja Bhavani Temple live darshan stream',
     isPublic: true,
-    value: 'https://cdndp.cdn.jio.com/Tulja_Bhavani/Tulja_Bhavani_600.m3u8?cdt=ld9mx1QCVFS8sqls8x1rug',
+    value:
+      'https://cdndp.cdn.jio.com/Tulja_Bhavani/Tulja_Bhavani_600.m3u8?cdt=ld9mx1QCVFS8sqls8x1rug',
   },
   {
     key: CANCELLATION_POLICY_KEY,
@@ -280,6 +291,76 @@ interface CacheEntry<TValue> {
 
 @Injectable()
 export class SettingsService {
+  public paymentConfiguration(): Promise<PaymentConfiguration> {
+    return readPaymentConfiguration(this.prisma);
+  }
+
+  public async updatePaymentConfiguration(dto: UpdatePaymentConfigurationDto, actorUserId: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM system_settings WHERE key=${PAYMENT_CONFIGURATION_KEY} FOR UPDATE`;
+      const previous = await readPaymentConfiguration(tx);
+      if (previous.configurationVersion !== dto.configurationVersion)
+        throw new ConflictException('Payment settings changed. Refresh before saving.');
+      const next: PaymentConfiguration = {
+        fullOnlineEnabled: dto.fullOnlineEnabled,
+        payAtLodgeEnabled: dto.payAtLodgeEnabled,
+        partialBookingEnabled: dto.partialBookingEnabled,
+        partialBookingAdvanceAmount: dto.partialBookingAdvanceAmount,
+        partialBookingNonRefundable: true,
+        paymentPolicyText: dto.paymentPolicyText.trim(),
+        paymentPolicyVersion:
+          previous.paymentPolicyVersion +
+          (dto.paymentPolicyText.trim() !== previous.paymentPolicyText ? 1 : 0),
+        configurationVersion: previous.configurationVersion + 1,
+        updatedAt: new Date().toISOString(),
+        updatedBy: actorUserId,
+      };
+      if (
+        dto.partialBookingNonRefundable !== true ||
+        !Number.isFinite(next.partialBookingAdvanceAmount) ||
+        next.partialBookingAdvanceAmount <= 0 ||
+        next.paymentPolicyText.length < 30
+      )
+        throw new BadRequestException(
+          'A positive advance and mandatory non-refundable policy are required',
+        );
+      await tx.systemSetting.update({
+        where: { key: PAYMENT_CONFIGURATION_KEY },
+        data: { value: next as unknown as Prisma.InputJsonValue, isPublic: true },
+      });
+      // Keep old installed clients and the existing payment_settings trigger in sync.
+      await tx.systemSetting.upsert({
+        where: { key: 'enable_online_payments' },
+        create: { key: 'enable_online_payments', value: next.fullOnlineEnabled, isPublic: true },
+        update: { value: next.fullOnlineEnabled },
+      });
+      await tx.auditLog.create({
+        data: {
+          action: 'PAYMENT_CONFIGURATION_UPDATED',
+          actorUserId,
+          entityType: 'payment_configuration',
+          metadata: {
+            previous,
+            next,
+            changeDescription: dto.changeDescription,
+            configurationVersion: next.configurationVersion,
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return next;
+    });
+    this.invalidateSettingsCache();
+    return result;
+  }
+
+  public paymentConfigurationHistory() {
+    return this.prisma.auditLog.findMany({
+      where: { entityType: 'payment_configuration' },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
   private allFeatureFlagsCache: CacheEntry<FeatureFlag[]> | null = null;
   private allSettingsCache: CacheEntry<SystemSetting[]> | null = null;
   private defaultsEnsured = false;
@@ -367,6 +448,21 @@ export class SettingsService {
     dto: UpdateSystemSettingDto,
     actorUserId: string,
   ): Promise<SystemSetting> {
+    if (key === PAYMENT_CONFIGURATION_KEY)
+      throw new BadRequestException('Use Payment Management to update payment configuration');
+    if (key === 'enable_online_payments') {
+      if (typeof dto.value !== 'boolean') throw new BadRequestException('Expected a boolean');
+      const current = await this.paymentConfiguration();
+      await this.updatePaymentConfiguration(
+        {
+          ...current,
+          fullOnlineEnabled: dto.value,
+          changeDescription: 'Updated full online payment from existing platform control',
+        },
+        actorUserId,
+      );
+      return this.toSetting(await this.prisma.systemSetting.findUniqueOrThrow({ where: { key } }));
+    }
     if (
       ['festival_name', 'festival_start_date', 'festival_end_date', 'festival_mode'].includes(key)
     )
@@ -377,14 +473,13 @@ export class SettingsService {
       if (typeof dto.value === 'string') {
         try {
           const parsed = new URL(dto.value.trim());
-          validHlsUrl = parsed.protocol === 'https:' && parsed.pathname.toLowerCase().endsWith('.m3u8');
+          validHlsUrl =
+            parsed.protocol === 'https:' && parsed.pathname.toLowerCase().endsWith('.m3u8');
         } catch {
           validHlsUrl = false;
         }
       }
-      if (
-        !validHlsUrl
-      ) {
+      if (!validHlsUrl) {
         throw new BadRequestException('Live Darshan requires an HTTPS HLS .m3u8 URL');
       }
     }

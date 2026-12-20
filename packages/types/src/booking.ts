@@ -1,4 +1,5 @@
 import type { ISODateTime, UUID } from './common';
+import type { BookingPaymentSnapshot } from './payment-configuration';
 
 export type BookingStatus =
   | 'DRAFT'
@@ -72,6 +73,9 @@ export interface BookingGuestIdProofUpload {
 }
 
 export interface Booking {
+  paymentSnapshot?: BookingPaymentSnapshot | null;
+  /** Optional presentation thumbnail supplied by the batched personal-booking list. */
+  coverPhotoUrl?: string | null;
   cancelledAt?: ISODateTime | null;
   refunds?: BookingRefundSummary[];
   acceptedByUserId: UUID | null;

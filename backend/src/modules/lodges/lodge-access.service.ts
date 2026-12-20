@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '@tuljai/types';
 
 import { PrismaService } from '../prisma/prisma.service';
@@ -11,7 +12,11 @@ export class LodgeAccessService {
     return user.roles.includes('ADMIN') || user.roles.includes('SUPER_ADMIN');
   }
 
-  public async assertCanManageLodge(user: AuthenticatedUser, lodgeId: string): Promise<void> {
+  public async assertCanManageLodge(
+    user: AuthenticatedUser,
+    lodgeId: string,
+    db: Pick<Prisma.TransactionClient, 'lodgeOwner'> = this.prisma,
+  ): Promise<void> {
     if (this.isAdmin(user)) {
       return;
     }
@@ -20,7 +25,7 @@ export class LodgeAccessService {
       throw new ForbiddenException('Owner or staff access is required');
     }
 
-    const assignment = await this.prisma.lodgeOwner.findFirst({
+    const assignment = await db.lodgeOwner.findFirst({
       where: {
         deletedAt: null,
         isActive: true,

@@ -206,11 +206,13 @@ export function mapBooking(enriched: EnrichedBooking, lodges: PilgrimLodge[]): P
     lodgeId: booking.lodgeId,
     lodgeName: enriched.lodgeName,
     paymentStatus:
-      booking.paymentStatus === 'FULLY_PAID' || booking.paymentStatus === 'ADVANCE_PAID'
-        ? 'Paid'
-        : booking.paymentStatus === 'REFUNDED'
-          ? 'Refunded'
-          : 'Pay at lodge',
+      booking.paymentStatus === 'ADVANCE_PAID'
+        ? 'Partially paid'
+        : booking.paymentStatus === 'FULLY_PAID'
+          ? 'Paid'
+          : booking.paymentStatus === 'REFUNDED'
+            ? 'Refunded'
+            : 'Pay at lodge',
     qrReady: booking.status === 'ACCEPTED' || booking.status === 'QR_GENERATED',
     roomName: enriched.roomTypeName,
     status: mapBookingStatus(booking.status),

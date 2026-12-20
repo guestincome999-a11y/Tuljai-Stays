@@ -1,7 +1,7 @@
 import { EmptyState } from '@tuljai/ui';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import {
   ActivityIndicator,
   Button,
@@ -14,6 +14,7 @@ import {
 
 import { FormErrorBanner } from '../../../components/FormErrorBanner';
 import { radius, spacing } from '../../../owner-ui/theme';
+import { collectPayAtLodge } from '../../checkin/api/checkin-api';
 import { listGuestRegisters } from '../../checkin/api/checkin-api';
 import { RejectBookingModal } from '../components/RejectBookingModal';
 import { useOwnerBookingDetail } from '../hooks/useOwnerBookingDetail';
@@ -39,6 +40,8 @@ export function OwnerBookingDetailScreen() {
   const router = useRouter();
   const theme = useTheme();
   const [rejectVisible, setRejectVisible] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+  const [collectionError, setCollectionError] = useState<string | null>(null);
   const [registerId, setRegisterId] = useState<string | null>(null);
   const actions = useOwnerBookingActions(() => {
     void detail.refresh();
@@ -138,6 +141,7 @@ export function OwnerBookingDetailScreen() {
               {booking.roomNumber ? ` (Room ${booking.roomNumber})` : ''}
             </Text>
             <Text variant="bodyMedium">Number of rooms: 1</Text>
+            <Text variant="titleSmall">Tuljai Stays booking{readOnly ? ' · Read-only' : ''}</Text>
             <Text variant="bodyMedium">
               Special requirements: {booking.specialRequest ?? 'None'}
             </Text>
@@ -157,14 +161,94 @@ export function OwnerBookingDetailScreen() {
           <Card.Content style={styles.cardContent}>
             <Text variant="titleMedium">Payment</Text>
             <Text style={{ color: theme.colors.primary }} variant="titleSmall">
-              {getPaymentMethodLabel(booking.paymentStatus)}
+              {booking.paymentSnapshot?.mode === 'PARTIAL'
+                ? 'Partial booking'
+                : getPaymentMethodLabel(booking.paymentStatus)}
             </Text>
-            <Text variant="bodyMedium">Status: {getPaymentLabel(booking.paymentStatus)}</Text>
+            <Text variant="bodyMedium">
+              Status:{' '}
+              {booking.paymentSnapshot?.mode === 'PARTIAL'
+                ? booking.paymentStatus === 'FULLY_PAID'
+                  ? 'Fully paid (advance and lodge collection)'
+                  : 'Partially paid'
+                : getPaymentLabel(booking.paymentStatus)}
+            </Text>
             {booking.totalAmount && Number.isFinite(totalAmount) ? (
               <Text variant="bodyMedium">
                 Total: Rs. {totalAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
               </Text>
             ) : null}
+            {booking.paymentSnapshot?.mode === 'PARTIAL' ? (
+              <View>
+                <Text variant="titleMedium">PAYMENT DETAILS</Text>
+                <Text>
+                  Advance paid online: ₹{Number(booking.advanceAmount ?? 0).toLocaleString('en-IN')}
+                </Text>
+                <Text variant="titleLarge">
+                  REMAINING AMOUNT TO COLLECT: ₹
+                  {Number(booking.balanceAmount ?? 0).toLocaleString('en-IN')}
+                </Text>
+                <Text>
+                  Collection:{' '}
+                  {booking.payAtLodgeCollectedAt
+                    ? `Collected ${new Date(booking.payAtLodgeCollectedAt).toLocaleString('en-IN')}`
+                    : booking.status === 'CANCELLED'
+                      ? 'Cancelled'
+                      : 'Pending'}
+                </Text>
+              </View>
+            ) : booking.paymentStatus === 'PAY_AT_LODGE' ? (
+              <Text>
+                Payable at lodge: ₹
+                {Number(booking.balanceAmount ?? booking.totalAmount ?? 0).toLocaleString('en-IN')}
+              </Text>
+            ) : null}
+            {!readOnly &&
+            booking.status === 'CHECKED_IN' &&
+            !booking.payAtLodgeCollectedAt &&
+            ['PAY_AT_LODGE', 'ADVANCE_PAID'].includes(booking.paymentStatus) &&
+            Number(booking.balanceAmount ?? booking.totalAmount ?? 0) > 0 ? (
+              <Button
+                loading={collecting}
+                disabled={collecting}
+                mode="contained"
+                onPress={() =>
+                  Alert.alert(
+                    'Confirm collection',
+                    `Confirm receipt of ₹${Number(booking.balanceAmount ?? booking.totalAmount).toLocaleString('en-IN')} at the lodge?`,
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Confirm collected',
+                        onPress: () => {
+                          if (collecting) return;
+                          setCollecting(true);
+                          setCollectionError(null);
+                          void collectPayAtLodge(
+                            booking.id,
+                            booking.balanceAmount ?? booking.totalAmount ?? '0',
+                          )
+                            .then(() => detail.refresh())
+                            .catch((error: unknown) =>
+                              setCollectionError(
+                                error instanceof Error
+                                  ? error.message
+                                  : 'Collection failed. Refresh and retry.',
+                              ),
+                            )
+                            .finally(() => setCollecting(false));
+                        },
+                      },
+                    ],
+                  )
+                }
+              >
+                {booking.paymentSnapshot?.mode === 'PARTIAL'
+                  ? 'Mark Remaining Amount as Collected'
+                  : 'Mark Payment as Collected'}
+              </Button>
+            ) : null}
+            {collectionError ? <FormErrorBanner message={collectionError} /> : null}
             {isPrepaid ? (
               <Text variant="bodyMedium">
                 Prepaid booking. A room is assigned automatically based on availability, so it needs

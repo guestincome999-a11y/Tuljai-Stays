@@ -19,6 +19,12 @@ import { lockInventory } from '../bookings/inventory-lock';
 import { CommissionPaymentService } from '../lodges/commission-payment.service';
 import { NotificationEventsService } from '../notifications/notification-events.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  assertPaymentMode,
+  paymentSnapshot,
+  readPaymentConfiguration,
+  snapshotPayment,
+} from '../settings/payment-configuration';
 
 import { recordUncapturedPaymentOutcome } from './payment-collection-status';
 import { PaymentNotificationsService } from './payment-notifications.service';
@@ -48,23 +54,6 @@ export class PaymentsService {
     if (!enabled) throw new BadRequestException('Online payments are currently unavailable');
   }
 
-  private async assertOnlinePaymentsEnabled(
-    db: Pick<Prisma.TransactionClient, '$queryRaw'> = this.prisma,
-  ): Promise<void> {
-    const settings = await db.$queryRaw<
-      Array<{ enabled: boolean; provider: string; display_status: string }>
-    >`
-      SELECT online_payments_enabled AS enabled, provider, display_status
-      FROM payment_settings ORDER BY created_at ASC LIMIT 1
-    `;
-    const setting = settings[0];
-    this.ensureOnlinePaymentsEnabled(
-      Boolean(setting?.enabled) &&
-        setting?.provider === 'RAZORPAY' &&
-        setting.display_status === 'ACTIVE',
-    );
-  }
-
   public async createPayment(
     provider: PaymentProvider,
     input: Parameters<PaymentProvider['createPayment']>[0],
@@ -84,12 +73,13 @@ export class PaymentsService {
   }
 
   public async createBookingOrder(bookingId: string, pilgrimUserId: string) {
-    await this.assertOnlinePaymentsEnabled();
     const initial = await this.prisma.booking.findFirst({
       where: { id: bookingId, pilgrimUserId, deletedAt: null },
-      select: { status: true, totalAmount: true, bookingCode: true },
+      select: { status: true, totalAmount: true, bookingCode: true, paymentSnapshot: true },
     });
     if (!initial) throw new NotFoundException('Booking not found');
+    if (paymentSnapshot(initial.paymentSnapshot)?.mode === 'PAY_AT_LODGE')
+      throw new BadRequestException('This booking is payable at the lodge');
     if (initial.status !== 'PENDING_OWNER_APPROVAL')
       throw new BadRequestException('This booking is not waiting for online payment');
     const priorCollections = await this.prisma.$queryRaw<
@@ -146,8 +136,6 @@ export class PaymentsService {
         if (booking.status !== 'PENDING_OWNER_APPROVAL') {
           throw new BadRequestException('This booking is not waiting for online payment');
         }
-
-        await this.assertOnlinePaymentsEnabled(tx);
 
         const existing = await tx.$queryRaw<
           Array<{ id: string; status: string; provider_order_id: string | null }>
@@ -243,7 +231,7 @@ export class PaymentsService {
     idempotencyKey?: string,
   ) {
     const started = performance.now();
-    await this.assertOnlinePaymentsEnabled();
+    assertPaymentMode(await readPaymentConfiguration(this.prisma), dto.paymentMethod ?? 'ONLINE');
     const authorized = performance.now();
     const earlier = await this.prisma.bookingLock.findMany({
       where: {
@@ -262,7 +250,7 @@ export class PaymentsService {
     const lock = await this.bookingLocksService.createLock(dto, user, idempotencyKey);
     const held = performance.now();
     try {
-      return await this.createPrepaidOrder(lock.lockCode, user, true);
+      return await this.createPrepaidOrder(lock.lockCode, user, dto.paymentMethod ?? 'ONLINE');
     } catch (error) {
       // Preserve a keyed hold after an unknown gateway result so a retry can recover its order.
       if (!idempotencyKey)
@@ -301,6 +289,27 @@ export class PaymentsService {
       throw new BadRequestException('Payment hold expired; check payment status before retrying');
     if (existing?.guestDetails && JSON.stringify(existing.guestDetails) === JSON.stringify(dto))
       return { ready: true };
+    const storedTerms = paymentSnapshot(lock.paymentSnapshot);
+    const terms = storedTerms ? { ...storedTerms } : null;
+    if (terms && terms.mode !== dto.paymentMethod)
+      throw new BadRequestException('Payment mode does not match this order');
+    if (terms?.mode === 'PARTIAL') {
+      if (
+        dto.partialPolicyAccepted !== true ||
+        dto.paymentPolicyVersion !== terms.configuration.paymentPolicyVersion
+      )
+        throw new BadRequestException(
+          'Accept the current non-refundable advance policy before payment',
+        );
+      if (!terms.policyAcceptedAt) {
+        terms.policyAcceptedAt = new Date().toISOString();
+        terms.policyAcceptedBy = user.id;
+        await this.prisma.bookingLock.updateMany({
+          where: { id: lock.id, paymentSnapshot: { equals: lock.paymentSnapshot! } },
+          data: { paymentSnapshot: terms as unknown as Prisma.InputJsonValue },
+        });
+      }
+    }
     await this.bookingsService.validatePrepaidGuest(dto, user, lock.roomTypeId);
     const details = JSON.parse(JSON.stringify(dto)) as Prisma.InputJsonValue;
     await this.prisma.$transaction(async (tx) => {
@@ -973,15 +982,35 @@ export class PaymentsService {
   public async createPrepaidOrder(
     lockCode: string,
     user: AuthenticatedUser,
-    alreadyAuthorized = false,
+    mode: 'ONLINE' | 'PARTIAL' = 'ONLINE',
   ) {
-    if (!alreadyAuthorized) await this.assertOnlinePaymentsEnabled();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM booking_locks WHERE lock_code=${lockCode} AND pilgrim_user_id=${user.id}::uuid FOR UPDATE`;
+      const resolved = await this.bookingsService.resolveLockForPrepay(lockCode, user, tx);
+      if (resolved.providerOrderId && !resolved.paymentSnapshot) {
+        if (mode !== 'ONLINE')
+          throw new ConflictException('Existing full-payment order cannot change mode');
+        return;
+      }
+      const existing = paymentSnapshot(resolved.paymentSnapshot);
+      if (existing) {
+        if (existing.mode !== mode)
+          throw new ConflictException('Payment mode changed; create a new hold');
+        return;
+      }
+      const terms = snapshotPayment(await readPaymentConfiguration(tx), mode, resolved.amount);
+      await tx.bookingLock.update({
+        where: { id: resolved.lockId },
+        data: { paymentSnapshot: terms as unknown as Prisma.InputJsonValue },
+      });
+    });
 
     const initial = await this.bookingsService.resolveLockForPrepay(lockCode, user);
+    const initialTerms = paymentSnapshot(initial.paymentSnapshot);
     const preparedOrder = initial.providerOrderId
       ? null
       : await createIdempotentPaymentOrder(this.prisma, this.razorpayProvider, `hold:${lockCode}`, {
-          amount: Math.round(initial.amount * 100),
+          amount: Math.round((initialTerms?.onlineAmount ?? initial.amount) * 100),
           bookingId: lockCode,
           currency: 'INR',
           receipt: lockCode,
@@ -1001,13 +1030,16 @@ export class PaymentsService {
             lockCode,
             keyId: process.env.RAZORPAY_KEY_ID,
             orderId: resolved.providerOrderId,
+            paymentSnapshot: paymentSnapshot(resolved.paymentSnapshot),
             amount: Math.round(resolved.orderAmount * 100),
             currency: 'INR',
             referenceNumber: existingIntent?.referenceNumber,
           };
         }
 
-        const amountPaise = Math.round(resolved.amount * 100);
+        const terms = paymentSnapshot(resolved.paymentSnapshot);
+        const onlineAmount = terms?.onlineAmount ?? resolved.amount;
+        const amountPaise = Math.round(onlineAmount * 100);
         if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
           throw new BadRequestException('This booking has an invalid payment amount');
         }
@@ -1020,7 +1052,7 @@ export class PaymentsService {
           where: { id: resolved.lockId },
           data: {
             providerOrderId: order.orderId,
-            orderAmount: resolved.amount,
+            orderAmount: onlineAmount,
             expiresAt: this.bookingLocksService.prepaidOrderExpiry(),
           },
         });
@@ -1029,7 +1061,7 @@ export class PaymentsService {
             lockCode,
             pilgrimUserId: user.id,
             providerOrderId: order.orderId,
-            amount: resolved.amount,
+            amount: onlineAmount,
           },
           select: { referenceNumber: true },
         });
@@ -1039,6 +1071,7 @@ export class PaymentsService {
           keyId: process.env.RAZORPAY_KEY_ID,
           orderId: order.orderId,
           amount: order.amount,
+          paymentSnapshot: terms,
           currency: order.currency,
           referenceNumber: createdIntent.referenceNumber,
         };
@@ -1067,7 +1100,7 @@ export class PaymentsService {
     const started = performance.now();
     this.logger.log({ operation: 'payment_verification_started', orderId: input.orderId });
     try {
-      if (dto.paymentMethod !== 'ONLINE')
+      if (!['ONLINE', 'PARTIAL'].includes(dto.paymentMethod))
         throw new BadRequestException('This endpoint only confirms prepaid online bookings');
       const verification = await this.razorpayProvider.verifyPayment(input);
       if (!verification.verified)

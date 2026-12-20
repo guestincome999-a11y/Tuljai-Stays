@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { warmUpBackend } from '../core/api';
+import { usePaymentConfiguration } from '../../settings/usePaymentConfiguration';
 import { hydrateConfig, refreshConfig } from '../core/config';
 import { useAppFonts } from '../design/fonts';
 
@@ -9,11 +9,11 @@ import { useAppFonts } from '../design/fonts';
  * first frame already uses the latest layout and colours. A fresh copy is requested in parallel.
  */
 export function useBootstrap(): boolean {
+  usePaymentConfiguration();
   const fontsReady = useAppFonts();
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    warmUpBackend();
     void hydrateConfig().finally(() => {
       setHydrated(true);
       void refreshConfig();

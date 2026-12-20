@@ -15,6 +15,7 @@ import { usePaymentResolution } from '../../../features/bookings/usePaymentResol
 import { useReadyPayment } from '../../../features/bookings/useReadyPayment';
 import { useStayPrice } from '../../../features/bookings/useStayPrice';
 import { BookingOutcomeScreen } from '../../../pilgrim-ui/components/BookingOutcomeScreen';
+import { usePaymentConfiguration } from '../../../settings/usePaymentConfiguration';
 import type { GuestBookingDetails, StayRequest } from '../../core/booking';
 import {
   bookPayAtLodge,
@@ -24,7 +25,6 @@ import {
 } from '../../core/booking';
 import { getPrepaidPaymentStatus, confirmRecoveredPayment } from '../../core/booking';
 import { fetchLodge } from '../../core/catalog';
-import { useRemoteConfig } from '../../core/config';
 import { addDays, daysBetween, formatShortDate, startOfToday, toDateOnly } from '../../core/dates';
 import { PaymentDismissedError, openRazorpay } from '../../core/razorpay';
 import { useAvailability } from '../../core/useAvailability';
@@ -47,7 +47,7 @@ import { GuestStepper } from './GuestStepper';
 import { IdProofPicker } from './IdProofPicker';
 import { PaymentOption } from './PaymentOption';
 
-export type PaymentMethod = 'ONLINE' | 'PAY_AT_LODGE';
+export type PaymentMethod = 'ONLINE' | 'PAY_AT_LODGE' | 'PARTIAL';
 
 export interface BookingScreenProps {
   initialRoomTypeId?: string;
@@ -68,10 +68,14 @@ export function BookingScreen({
   const insets = useSafeAreaInsets();
   const { lang, t } = useLang();
   const session = useSession();
-  const { config } = useRemoteConfig();
+  const paymentConfig = usePaymentConfiguration();
   const { data, loading, refresh } = useCachedFetch(`lodge:${lodgeId}`, () => fetchLodge(lodgeId));
 
-  const onlineAllowed = config.settings['enable_online_payments'] !== false;
+  const onlineAllowed = paymentConfig?.fullOnlineEnabled === true;
+  const lodgeAllowed = paymentConfig?.payAtLodgeEnabled === true;
+  const partialAllowed = paymentConfig?.partialBookingEnabled === true;
+  const anyAllowed = onlineAllowed || lodgeAllowed || partialAllowed;
+  const [partialAccepted, setPartialAccepted] = useState(false);
   const [checkIn, setCheckIn] = useState(() => toDateOnly(addDays(startOfToday(), 1)));
   const [checkOut, setCheckOut] = useState(() => toDateOnly(addDays(startOfToday(), 2)));
   const [datesOpen, setDatesOpen] = useState(false);
@@ -88,6 +92,17 @@ export function BookingScreen({
   const [idUploading, setIdUploading] = useState(false);
   const [method, setMethod] = useState<PaymentMethod>(onlineAllowed ? 'ONLINE' : 'PAY_AT_LODGE');
   const [agree, setAgree] = useState(true);
+  useEffect(() => {
+    if (
+      (method === 'ONLINE' && !onlineAllowed) ||
+      (method === 'PAY_AT_LODGE' && !lodgeAllowed) ||
+      (method === 'PARTIAL' && !partialAllowed)
+    ) {
+      if (onlineAllowed) setMethod('ONLINE');
+      else if (partialAllowed) setMethod('PARTIAL');
+      else if (lodgeAllowed) setMethod('PAY_AT_LODGE');
+    }
+  }, [onlineAllowed, lodgeAllowed, partialAllowed, method]);
   const [errors, setErrors] = useState<Partial<Record<FieldKey, string>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [outcome, setOutcome] = useState<{
@@ -116,16 +131,24 @@ export function BookingScreen({
 
   const stay = useMemo<StayRequest | null>(
     () =>
-      room ? { checkInDate: checkIn, checkOutDate: checkOut, lodgeId, roomTypeId: room.id } : null,
-    [checkIn, checkOut, lodgeId, room],
+      room
+        ? {
+            checkInDate: checkIn,
+            checkOutDate: checkOut,
+            lodgeId,
+            roomTypeId: room.id,
+            paymentMethod: method === 'PARTIAL' ? 'PARTIAL' : 'ONLINE',
+          }
+        : null,
+    [checkIn, checkOut, lodgeId, room, method],
   );
 
   const hold = usePrepaidHold({
-    enabled: preparationAllowed && method === 'ONLINE' && stay !== null,
+    enabled: preparationAllowed && anyAllowed && method !== 'PAY_AT_LODGE' && stay !== null,
     stay,
   });
   const holdActiveRef = useRef(false);
-  holdActiveRef.current = method === 'ONLINE' && hold.status !== 'idle';
+  holdActiveRef.current = method !== 'PAY_AT_LODGE' && hold.status !== 'idle';
   const counts = useAvailability({
     checkInDate: checkIn,
     checkOutDate: checkOut,
@@ -140,7 +163,17 @@ export function BookingScreen({
   const priceQuote = useStayPrice(stay, fetchAvailability);
   const estimate = priceQuote.amount ?? (room ? Number(room.basePrice) * nights : 0);
   // Once the hold exists, the order amount (in paise) is the exact figure Razorpay will charge.
-  const total = hold.order && method === 'ONLINE' ? hold.order.amount / 100 : estimate;
+  const total =
+    hold.order && method !== 'PAY_AT_LODGE'
+      ? (hold.order.paymentSnapshot?.totalAmount ?? hold.order.amount / 100)
+      : estimate;
+  const policyConfig = hold.order?.paymentSnapshot?.configuration ?? paymentConfig;
+  const advance =
+    hold.order?.paymentSnapshot?.onlineAmount ?? paymentConfig?.partialBookingAdvanceAmount ?? 0;
+  const partialEligible = advance > 0 && advance < total;
+  useEffect(() => {
+    setPartialAccepted(false);
+  }, [policyConfig?.paymentPolicyVersion, advance, method]);
   const maxAdults = Math.max(room?.capacityAdults ?? 1, 1);
   const maxChildren = Math.max(room?.capacityChildren ?? 0, 0);
 
@@ -289,6 +322,9 @@ export function BookingScreen({
 
   const reviewDetails: GuestBookingDetails | null = idProof
     ? {
+        paymentMethod: method === 'PARTIAL' ? 'PARTIAL' : 'ONLINE',
+        partialPolicyAccepted: method === 'PARTIAL' ? partialAccepted : undefined,
+        paymentPolicyVersion: method === 'PARTIAL' ? policyConfig?.paymentPolicyVersion : undefined,
         guestEmail: email.trim() || undefined,
         guestIdProof: idProof,
         guestName: name.trim(),
@@ -300,7 +336,8 @@ export function BookingScreen({
     : null;
   const readyPayment = useReadyPayment(
     preparationAllowed &&
-      method === 'ONLINE' &&
+      method !== 'PAY_AT_LODGE' &&
+      (method !== 'PARTIAL' || (partialAccepted && partialEligible)) &&
       hold.order &&
       reviewDetails &&
       name.trim() &&
@@ -329,7 +366,7 @@ export function BookingScreen({
   }
 
   async function performSubmit() {
-    if (session.user?.id && !(method === 'ONLINE' && readyPayment.ready)) {
+    if (session.user?.id && !(method !== 'PAY_AT_LODGE' && readyPayment.ready)) {
       setSubmitting(true);
       try {
         const pending = await restorePendingPayment(session.user.id, stay ?? undefined);
@@ -382,7 +419,14 @@ export function BookingScreen({
     }
     if (!validate()) return;
 
+    if (!anyAllowed || (method === 'PARTIAL' && (!partialAccepted || !partialEligible))) {
+      setFailure('Please select an available payment mode and accept the advance policy.');
+      return;
+    }
     const details: GuestBookingDetails = {
+      paymentMethod: method === 'PARTIAL' ? 'PARTIAL' : 'ONLINE',
+      partialPolicyAccepted: method === 'PARTIAL' ? partialAccepted : undefined,
+      paymentPolicyVersion: method === 'PARTIAL' ? policyConfig?.paymentPolicyVersion : undefined,
       guestEmail: email.trim() || undefined,
       guestIdProof: idProof,
       guestName: name.trim(),
@@ -400,7 +444,7 @@ export function BookingScreen({
     let captured: string | null = null;
 
     try {
-      if (method === 'ONLINE') {
+      if (method !== 'PAY_AT_LODGE') {
         const ready = readyPayment.ready;
         if (!ready) return;
         const { prepared } = ready;
@@ -422,7 +466,7 @@ export function BookingScreen({
         captured = payment.paymentId;
         const booking = await confirmPrepaidBooking(prepared.lockCode, ready.details, payment);
         hold.consume();
-        complete(booking.id, 'ONLINE', booking);
+        complete(booking.id, method, booking);
         resolution.clear();
         if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
       } else {
@@ -467,7 +511,7 @@ export function BookingScreen({
         }
         title={
           outcome
-            ? outcome.method === 'ONLINE'
+            ? outcome.method !== 'PAY_AT_LODGE'
               ? 'Payment successful'
               : 'Booking request sent'
             : resolution.retryCheckout
@@ -482,7 +526,7 @@ export function BookingScreen({
         }
         message={
           outcome
-            ? outcome.method === 'ONLINE'
+            ? outcome.method !== 'PAY_AT_LODGE'
               ? 'Your payment is verified and your stay is confirmed.'
               : 'Your request is with the lodge owner for approval.'
             : (resolution.state?.message ?? failure ?? '')
@@ -736,13 +780,54 @@ export function BookingScreen({
               onPress={() => setMethod('ONLINE')}
             />
           ) : null}
-          <PaymentOption
-            hint={t(bookingStrings.payAtLodgeHint)}
-            icon="home"
-            selected={method === 'PAY_AT_LODGE'}
-            title={t(bookingStrings.payAtLodge)}
-            onPress={() => setMethod('PAY_AT_LODGE')}
-          />
+          {partialAllowed ? (
+            <PaymentOption
+              hint={`Advance ${formatRupees(advance)} · Remaining at lodge ${formatRupees(Math.max(total - advance, 0))}`}
+              icon="zap"
+              selected={method === 'PARTIAL'}
+              title="Partial booking"
+              onPress={() => setMethod('PARTIAL')}
+            />
+          ) : null}
+          {lodgeAllowed ? (
+            <PaymentOption
+              hint={t(bookingStrings.payAtLodgeHint)}
+              icon="home"
+              selected={method === 'PAY_AT_LODGE'}
+              title={t(bookingStrings.payAtLodge)}
+              onPress={() => setMethod('PAY_AT_LODGE')}
+            />
+          ) : null}
+          {!anyAllowed ? (
+            <Text color="inkMuted">
+              Online booking is temporarily unavailable. Please try again later.
+            </Text>
+          ) : null}
+          {method === 'PARTIAL' && partialAllowed ? (
+            <View style={styles.stack}>
+              <Text variant="heading">Partial Booking Advance — Non-Refundable Policy</Text>
+              <Text>
+                Total: {formatRupees(total)} · Advance: {formatRupees(advance)} · Remaining at
+                lodge: {formatRupees(Math.max(total - advance, 0))}
+              </Text>
+              <Text>{policyConfig?.paymentPolicyText}</Text>
+              {!partialEligible ? (
+                <Text color="danger">
+                  The advance must be less than the booking total. Select another payment option.
+                </Text>
+              ) : null}
+              <PressableScale
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: partialAccepted }}
+                onPress={() => setPartialAccepted((value) => !value)}
+              >
+                <Text>
+                  {partialAccepted ? '[x]' : '[ ]'} I have read and agree to the non-refundable
+                  partial booking advance policy.
+                </Text>
+              </PressableScale>
+            </View>
+          ) : null}
         </View>
 
         <PressableScale
@@ -816,20 +901,27 @@ export function BookingScreen({
         </View>
         <Button
           disabled={
-            roomFull || idUploading || submitting || (method === 'ONLINE' && !readyPayment.ready)
+            roomFull ||
+            idUploading ||
+            submitting ||
+            !anyAllowed ||
+            (method === 'PARTIAL' && (!partialAccepted || !partialEligible)) ||
+            (method !== 'PAY_AT_LODGE' && !readyPayment.ready)
           }
           label={
-            method === 'ONLINE' && !readyPayment.ready
+            method !== 'PAY_AT_LODGE' && !readyPayment.ready
               ? 'Preparing secure checkout…'
-              : method === 'ONLINE'
-                ? `${t(bookingStrings.payNow)} ${formatRupees(total)}`
-                : t(bookingStrings.sendRequest)
+              : method === 'PARTIAL'
+                ? `Pay ${formatRupees(advance)} & Confirm Booking`
+                : method === 'ONLINE'
+                  ? `${t(bookingStrings.payNow)} ${formatRupees(total)}`
+                  : t(bookingStrings.sendRequest)
           }
           loading={method !== 'ONLINE' && submitting}
           style={styles.cta}
           onPress={() => void submit()}
         />
-        {method === 'ONLINE' && readyPayment.error ? (
+        {method !== 'PAY_AT_LODGE' && readyPayment.error ? (
           <Button label={`${readyPayment.error} · Retry`} onPress={readyPayment.retry} />
         ) : null}
       </View>

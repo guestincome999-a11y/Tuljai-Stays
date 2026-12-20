@@ -12,6 +12,7 @@ import { NotificationSync } from '../src/notifications/NotificationSync';
 import { PilgrimPushNotifications } from '../src/notifications/PilgrimPushNotifications';
 import { PilgrimAppProvider } from '../src/pilgrim-ui/PilgrimAppProvider';
 import { RealtimeProvider } from '../src/realtime/realtime-provider';
+import { usePaymentConfiguration } from '../src/settings/usePaymentConfiguration';
 import { pilgrimLightTheme } from '../src/theme/pilgrim-theme';
 import { PilgrimFontSwitcher } from '../src/theme/PilgrimFontSwitcher';
 import { PilgrimAppUpdates } from '../src/updates/PilgrimAppUpdates';
@@ -19,6 +20,7 @@ import { PilgrimAppUpdates } from '../src/updates/PilgrimAppUpdates';
 import '../global.css';
 
 export default function RootLayout() {
+  usePaymentConfiguration();
   const theme = pilgrimLightTheme;
 
   useDoubleBackToExit();

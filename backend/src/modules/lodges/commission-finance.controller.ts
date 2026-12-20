@@ -27,6 +27,13 @@ export class LodgeCommissionFinanceController {
   public constructor(private readonly financeService: LodgeCommissionFinanceService) {}
 
   @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'FINANCE_ADMIN')
+  @Get('admin/finance/payment-monitoring')
+  public paymentMonitoring(@Query() query: FinancialQueryDto) {
+    return this.financeService.paymentMonitoring(query.page, query.limit);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
   @Post('admin/finance/bookings/:id/adjustments')
   public adjustment(

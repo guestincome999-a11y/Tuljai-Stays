@@ -31,6 +31,14 @@ export interface AdminNavigationItem {
 
 export const adminNavigationItems: AdminNavigationItem[] = [
   {
+    href: '/admin/payment-settings',
+    label: 'Payment Settings',
+    permission: 'settings.manage',
+    section: 'Finance',
+    icon: 'settings',
+    status: 'ready',
+  },
+  {
     href: '/admin/banners',
     label: 'Banners & Advisories',
     permission: 'settings.manage',

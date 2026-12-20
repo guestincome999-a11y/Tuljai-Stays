@@ -35,7 +35,7 @@ function releaseHeld(held: Promise<PreparedHold> | undefined): Promise<void> {
  */
 export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: StayRequest | null }) {
   const signature = stay
-    ? `${stay.lodgeId}|${stay.roomTypeId}|${stay.checkInDate}|${stay.checkOutDate}`
+    ? `${stay.lodgeId}|${stay.roomTypeId}|${stay.checkInDate}|${stay.checkOutDate}|${stay.paymentMethod ?? 'ONLINE'}`
     : '';
   const [status, setStatus] = useState<HoldStatus>('idle');
   const [error, setError] = useState<string | null>(null);

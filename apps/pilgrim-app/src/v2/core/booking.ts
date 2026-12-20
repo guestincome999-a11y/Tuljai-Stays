@@ -3,6 +3,7 @@ import type {
   Booking,
   BookingGuestIdProofUpload,
   BookingLock,
+  BookingPaymentSnapshot,
 } from '@tuljai/types';
 
 import type {
@@ -14,6 +15,7 @@ import { newCheckoutAttemptKey } from '../../features/bookings/checkout-attempt'
 import { api } from './api';
 
 export interface StayRequest {
+  paymentMethod?: 'ONLINE' | 'PARTIAL';
   checkInDate: string;
   checkOutDate: string;
   lodgeId: string;
@@ -21,6 +23,9 @@ export interface StayRequest {
 }
 
 export interface GuestBookingDetails {
+  paymentMethod?: 'ONLINE' | 'PARTIAL';
+  partialPolicyAccepted?: boolean;
+  paymentPolicyVersion?: number;
   guestEmail?: string;
   guestIdProof: BookingGuestIdProofUpload;
   guestName: string;
@@ -32,6 +37,7 @@ export interface GuestBookingDetails {
 }
 
 export interface PrepaidOrder {
+  paymentSnapshot?: BookingPaymentSnapshot;
   amount: number;
   currency: string;
   keyId: string;
@@ -80,6 +86,8 @@ export async function releasePrepaidHold(lockCode: string): Promise<void> {
 
 function bookingFields(details: GuestBookingDetails) {
   return {
+    partialPolicyAccepted: details.partialPolicyAccepted,
+    paymentPolicyVersion: details.paymentPolicyVersion,
     checkoutDateFlexible: false,
     guestEmail: details.guestEmail,
     guestIdProofMimeType: details.guestIdProof.mimeType,
@@ -104,7 +112,7 @@ export function confirmPrepaidBooking(
     ...bookingFields(details),
     ...payment,
     lockCode,
-    paymentMethod: 'ONLINE',
+    paymentMethod: details.paymentMethod ?? 'ONLINE',
   });
 }
 
@@ -134,7 +142,7 @@ export async function preparePrepaidIntent(
   await api.post('/payments/prepaid/prepare', {
     ...bookingFields(details),
     lockCode,
-    paymentMethod: 'ONLINE',
+    paymentMethod: details.paymentMethod ?? 'ONLINE',
   });
 }
 
@@ -149,5 +157,8 @@ export function confirmRecoveredPayment(
     signature: string;
   },
 ): Promise<Booking> {
-  return api.post('/payments/prepaid/confirm', { ...input, paymentMethod: 'ONLINE' });
+  return api.post('/payments/prepaid/confirm', {
+    ...input,
+    paymentMethod: input.paymentMethod ?? 'ONLINE',
+  });
 }

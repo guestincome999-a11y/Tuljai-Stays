@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 
 export class CreateBookingLockDto {
+  @IsOptional() @IsIn(['ONLINE', 'PARTIAL']) paymentMethod?: 'ONLINE' | 'PARTIAL';
   @IsString() lodgeId!: string;
   @IsString() roomTypeId!: string;
   @IsDateString() checkInDate!: string;
@@ -27,7 +28,10 @@ export class CreateBookingLockDto {
 export class CreateBookingDto {
   @IsString() lockCode!: string;
   @Type(() => Boolean) @IsBoolean() checkoutDateFlexible!: boolean;
-  @IsString() @IsIn(['ONLINE', 'PAY_AT_LODGE']) paymentMethod!: 'ONLINE' | 'PAY_AT_LODGE';
+  @IsString() @IsIn(['ONLINE', 'PAY_AT_LODGE', 'PARTIAL']) paymentMethod!:
+    'ONLINE' | 'PAY_AT_LODGE' | 'PARTIAL';
+  @IsOptional() @IsBoolean() partialPolicyAccepted?: boolean;
+  @IsOptional() @IsInt() @Min(1) paymentPolicyVersion?: number;
   @IsString() @MaxLength(120) guestName!: string;
   @Matches(/^\+[1-9]\d{7,14}$/) guestPhone!: string;
   @IsOptional() @Matches(/^\+[1-9]\d{7,14}$/) alternatePhone?: string;

@@ -17,12 +17,38 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 
-import { UpdateFeatureFlagDto, UpdateSystemSettingDto } from './dto/settings.dto';
+import {
+  UpdateFeatureFlagDto,
+  UpdatePaymentConfigurationDto,
+  UpdateSystemSettingDto,
+} from './dto/settings.dto';
 import { SettingsService } from './settings.service';
 
 @Controller()
 export class SettingsController {
   public constructor(private readonly settingsService: SettingsService) {}
+
+  @Get('settings/payment-configuration')
+  public paymentConfiguration() {
+    return this.settingsService.paymentConfiguration();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'FINANCE_ADMIN')
+  @Patch('admin/payment-configuration')
+  public updatePaymentConfiguration(
+    @Body() dto: UpdatePaymentConfigurationDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.settingsService.updatePaymentConfiguration(dto, user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN', 'FINANCE_ADMIN')
+  @Get('admin/payment-configuration/history')
+  public paymentConfigurationHistory() {
+    return this.settingsService.paymentConfigurationHistory();
+  }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')

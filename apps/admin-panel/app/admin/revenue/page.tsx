@@ -26,6 +26,7 @@ import {
 } from '../../../src/components/finance/FinanceUi';
 import type { SettlementFormValues } from '../../../src/components/finance/FinanceUi';
 import { LodgeRevenueLedger } from '../../../src/components/finance/LodgeRevenueLedger';
+import { PaymentMonitoringPanel } from '../../../src/components/finance/PaymentMonitoringPanel';
 import { RevenueSettlementPanel } from '../../../src/components/finance/RevenueSettlementPanel';
 import { PermissionGate } from '../../../src/components/PermissionGate';
 
@@ -124,6 +125,7 @@ export default function AdminRevenuePage() {
     <PermissionGate permission="finance.view">
       <div className="fin-stack">
         <FinanceStyles />
+        <PaymentMonitoringPanel />
         <FinHeader
           actions={
             <button className="fin-btn fin-btn-soft" onClick={() => void load()} type="button">

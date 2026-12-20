@@ -20,6 +20,7 @@ import type {
   OwnerFinancePage,
   OwnerFinanceSummary,
   RevenueSettlementDetail,
+  PaymentMonitoring,
 } from '@tuljai/types';
 
 import { AuditLogService } from '../../shared/audit/audit-log.service';
@@ -35,6 +36,63 @@ import { LodgeAccessService } from './lodge-access.service';
 
 @Injectable()
 export class LodgeCommissionFinanceService {
+  public async paymentMonitoring(page: number, limit: number): Promise<PaymentMonitoring> {
+    // Aggregate receipts before joining bookings: one booking never becomes two
+    // when an online advance and an offline balance both exist.
+    const base = Prisma.sql`WITH receipts AS (
+      SELECT booking_id,
+        COALESCE(SUM(amount) FILTER (WHERE method='ONLINE' AND status IN ('PAID','REFUNDED')),0) AS online,
+        COALESCE(SUM(amount) FILTER (WHERE method='PAY_AT_LODGE' AND status='PAID'),0) AS offline,
+        MAX(paid_at) FILTER (WHERE method='PAY_AT_LODGE' AND status='PAID') AS collected_at
+      FROM payment_collections GROUP BY booking_id
+    ), refunds AS (
+      SELECT booking_id, COALESCE(SUM(amount) FILTER (WHERE status='PROCESSED'),0)/100.0 AS refunded,
+        string_agg(DISTINCT status::text, ', ') AS refund_status
+      FROM booking_refunds GROUP BY booking_id
+    ), payments AS (
+      SELECT b.*, l.name AS lodge_name,
+        COALESCE(b.payment_snapshot->>'mode',CASE WHEN b.payment_status='PAY_AT_LODGE' THEN 'PAY_AT_LODGE' WHEN b.advance_amount>0 THEN 'PARTIAL' ELSE 'ONLINE' END) AS mode,
+        COALESCE(r.online,0) AS online, COALESCE(r.offline,0) AS offline, r.collected_at,
+        COALESCE(f.refunded,0) AS refunded, f.refund_status,
+        CASE WHEN b.status IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW') THEN 0
+          WHEN b.payment_snapshot IS NOT NULL THEN GREATEST(COALESCE((b.payment_snapshot->>'lodgeAmount')::numeric,0)-COALESCE(r.offline,0),0)
+          WHEN b.payment_status='PAY_AT_LODGE' THEN GREATEST(COALESCE(b.total_amount,0)-COALESCE(r.offline,0),0)
+          ELSE COALESCE(b.balance_amount,0) END AS due,
+        CASE WHEN b.status='CANCELLED' AND COALESCE((b.cancellation_policy->>'nonRefundableAdvanceRetained')::numeric,0)>0
+          THEN GREATEST(COALESCE(r.online,0)-COALESCE(f.refunded,0),0) ELSE 0 END AS retained
+      FROM bookings b JOIN lodges l ON l.id=b.lodge_id LEFT JOIN receipts r ON r.booking_id=b.id LEFT JOIN refunds f ON f.booking_id=b.id
+      WHERE b.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM finance_trash ft WHERE ft.booking_id=b.id AND ft.restored_at IS NULL)
+    )`;
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [totals] = await tx.$queryRaw<PaymentMonitoring['totals'][]>`${base}
+        SELECT COALESCE(SUM(online) FILTER (WHERE mode='ONLINE'),0)::text AS "fullOnlineCollections",
+          COALESCE(SUM(online) FILTER (WHERE mode='PARTIAL'),0)::text AS "partialAdvancesReceived",
+          COALESCE(SUM(due),0)::text AS "pendingAtLodges",
+          COALESCE(SUM(total_amount) FILTER (WHERE mode='PAY_AT_LODGE' AND status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW')),0)::text AS "payAtLodgeBookingValue",
+          COUNT(*) FILTER (WHERE status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW') AND online+offline>=total_amount AND total_amount>0)::int AS "fullyPaidBookings",
+          COUNT(*) FILTER (WHERE payment_status='ADVANCE_PAID' AND status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW'))::int AS "partiallyPaidBookings",
+          COALESCE(SUM(retained),0)::text AS "nonRefundableAdvancesRetained"
+        FROM payments`;
+        const bookings = await tx.$queryRaw<PaymentMonitoring['bookings']>`${base}
+        SELECT p.id,booking_code AS "bookingCode",lodge_name AS "lodgeName",mode AS "paymentMode",COALESCE(total_amount,0)::text AS "totalAmount",
+          online::text AS "onlineReceived", due::text AS "remainingAtLodge",offline::text AS "lodgeCollected",collected_at::text AS "collectionTimestamp",
+          a.actor_user_id AS "collectionOwnerId", a.metadata->>'collectorName' AS "collectionOwnerName",status::text,payment_status::text AS "paymentStatus",
+          refunded::text AS "refundedAmount",refund_status AS "refundStatus",retained::text AS "retainedAdvance",
+          CASE WHEN retained>0 THEN 'Finance review required: lodge entitlement and commission remain unallocated' END AS "allocationStatus"
+        FROM payments p LEFT JOIN LATERAL (SELECT actor_user_id,metadata FROM audit_logs WHERE entity_id=p.id AND action='PAY_AT_LODGE_COLLECTED' ORDER BY created_at DESC LIMIT 1) a ON true
+        ORDER BY p.created_at DESC,p.id LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+        const [count] = await tx.$queryRaw<
+          { total: number }[]
+        >`SELECT COUNT(*)::int AS total FROM bookings b WHERE b.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM finance_trash ft WHERE ft.booking_id=b.id AND ft.restored_at IS NULL)`;
+        const totalItems = count?.total ?? 0;
+        if (!totals) throw new InternalServerErrorException('Payment totals unavailable');
+        return { totals, bookings, page, totalItems };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
   private readonly logger = new Logger(LodgeCommissionFinanceService.name);
   public constructor(
     private readonly auditLogService: AuditLogService,
@@ -59,7 +117,9 @@ export class LodgeCommissionFinanceService {
 
   public async assertReconciled(tx: Prisma.TransactionClient, lodgeId: string) {
     if ((await this.reconciliation(tx, lodgeId)).length)
-      throw new BadRequestException('Financial reconciliation requires admin review before a new commission payment.');
+      throw new BadRequestException(
+        'Financial reconciliation requires admin review before a new commission payment.',
+      );
   }
 
   public async revenueSettlementDetail(
@@ -452,7 +512,9 @@ export class LodgeCommissionFinanceService {
         (SUM(f.commission_paise-f.reversal_paise)/100.0)::numeric(16,2)::text AS commission
       FROM lodge_booking_financials f ${dayWhere}
       GROUP BY 1 ORDER BY 1 DESC LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`),
-      this.prisma.$queryRaw<{ count: number }[]>(Prisma.sql`SELECT COUNT(DISTINCT (f.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date)::int AS count FROM lodge_booking_financials f ${dayWhere}`),
+      this.prisma.$queryRaw<{ count: number }[]>(
+        Prisma.sql`SELECT COUNT(DISTINCT (f.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date)::int AS count FROM lodge_booking_financials f ${dayWhere}`,
+      ),
     ]);
     const [previous] = await this.prisma.$queryRaw<{ amount: string }[]>`
       SELECT (COALESCE(SUM(pending_paise),0)/100.0)::numeric(16,2)::text AS amount FROM lodge_booking_financials
@@ -748,7 +810,8 @@ export class LodgeCommissionFinanceService {
       );
     if (!dto.paymentMethod.trim()) throw new BadRequestException('Payment method is required.');
     const amountPaise = paise(dto.amount);
-    if (!dto.idempotencyKey) throw new BadRequestException('A settlement request UUID is required.');
+    if (!dto.idempotencyKey)
+      throw new BadRequestException('A settlement request UUID is required.');
 
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${lodgeId}`}::text,0))::text`;
@@ -773,7 +836,9 @@ export class LodgeCommissionFinanceService {
           paise(saved.amount) !== amountPaise ||
           saved.paymentMethod !== dto.paymentMethod.trim() ||
           saved.reference !== (dto.reference ?? null) ||
-          saved.notes !== (dto.notes ?? null) || saved.bankName !== (dto.bankName ?? null) || saved.accountLast4 !== (dto.accountLast4 ?? null)
+          saved.notes !== (dto.notes ?? null) ||
+          saved.bankName !== (dto.bankName ?? null) ||
+          saved.accountLast4 !== (dto.accountLast4 ?? null)
         )
           throw new BadRequestException(
             'This settlement request was already used with different details.',
@@ -873,9 +938,16 @@ export class LodgeCommissionFinanceService {
       throw new BadRequestException('Settlement amount must be greater than zero.');
     if (!dto.paymentMethod.trim()) throw new BadRequestException('Payment method is required.');
 
-    if (!['BANK_TRANSFER', 'UPI', 'CASH', 'OTHER'].includes(dto.paymentMethod) || !dto.reference?.trim() || !dto.notes?.trim())
-      throw new BadRequestException('Offline commission receipts require an approved method, receipt reference and accounting explanation. Razorpay payments must be reconciled with the gateway.');
-    if (!dto.idempotencyKey) throw new BadRequestException('A settlement request UUID is required.');
+    if (
+      !['BANK_TRANSFER', 'UPI', 'CASH', 'OTHER'].includes(dto.paymentMethod) ||
+      !dto.reference?.trim() ||
+      !dto.notes?.trim()
+    )
+      throw new BadRequestException(
+        'Offline commission receipts require an approved method, receipt reference and accounting explanation. Razorpay payments must be reconciled with the gateway.',
+      );
+    if (!dto.idempotencyKey)
+      throw new BadRequestException('A settlement request UUID is required.');
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${lodgeId}`}::text,0))::text`;
       // Use the same booking-before-ledger lock order as cancellation and its commission trigger.
@@ -906,8 +978,13 @@ export class LodgeCommissionFinanceService {
           );
         return;
       }
-      const reserved = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM commission_payments WHERE lodge_id=${lodgeId}::uuid AND status IN ('PENDING','FAILED','CANCELLED','RECOVERY_REQUIRED') LIMIT 1`;
-      if (reserved.length) throw new BadRequestException('A gateway commission payment is pending. Reconcile it before recording an offline adjustment.');
+      const reserved = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM commission_payments WHERE lodge_id=${lodgeId}::uuid AND status IN ('PENDING','FAILED','CANCELLED','RECOVERY_REQUIRED') LIMIT 1`;
+      if (reserved.length)
+        throw new BadRequestException(
+          'A gateway commission payment is pending. Reconcile it before recording an offline adjustment.',
+        );
       const issues = await this.reconciliation(tx, lodgeId);
       if (issues.length)
         throw new BadRequestException(
@@ -996,20 +1073,32 @@ export class LodgeCommissionFinanceService {
   public async voidTransaction(ledgerId: string, actorUserId: string): Promise<void> {
     let changedLodge: string | null = null;
     await this.prisma.$transaction(async (tx) => {
-      const [identity] = await tx.$queryRaw<{ bookingId: string; lodgeId: string }[]>`SELECT booking_id AS "bookingId",lodge_id AS "lodgeId" FROM lodge_commission_ledger WHERE id=${ledgerId}::uuid`;
+      const [identity] = await tx.$queryRaw<
+        { bookingId: string; lodgeId: string }[]
+      >`SELECT booking_id AS "bookingId",lodge_id AS "lodgeId" FROM lodge_commission_ledger WHERE id=${ledgerId}::uuid`;
       if (!identity) throw new NotFoundException('Commission transaction not found.');
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${identity.lodgeId}`}::text,0))::text`;
       await tx.$queryRaw`SELECT id FROM bookings WHERE id=${identity.bookingId}::uuid FOR UPDATE`;
-      const reserved = await tx.$queryRaw<{ id: string }[]>`SELECT p.id FROM commission_payments p JOIN commission_payment_items i ON i.payment_id=p.id WHERE i.ledger_id=${ledgerId}::uuid AND p.status IN ('PENDING','FAILED','CANCELLED','RECOVERY_REQUIRED') LIMIT 1`;
-      if (reserved.length) throw new BadRequestException('Reconcile the reserved gateway payment before adjusting this commission.');
+      const reserved = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT p.id FROM commission_payments p JOIN commission_payment_items i ON i.payment_id=p.id WHERE i.ledger_id=${ledgerId}::uuid AND p.status IN ('PENDING','FAILED','CANCELLED','RECOVERY_REQUIRED') LIMIT 1`;
+      if (reserved.length)
+        throw new BadRequestException(
+          'Reconcile the reserved gateway payment before adjusting this commission.',
+        );
       const [row] = await tx.$queryRaw<{ lodgeId: string; status: string; allocated: string }[]>`
         SELECT l.lodge_id AS "lodgeId",l.status,COALESCE((SELECT SUM(amount) FROM lodge_commission_settlement_allocations WHERE ledger_id=l.id),0)::text AS allocated
         FROM lodge_commission_ledger l WHERE l.id=${ledgerId}::uuid FOR UPDATE OF l`;
       if (!row) throw new NotFoundException('Commission transaction not found.');
       changedLodge = row.lodgeId;
-      if (row.status === 'VOIDED') throw new BadRequestException('This commission transaction is already voided.');
-      if (row.status === 'SETTLED') throw new BadRequestException('A settled commission cannot be voided.');
-      if (paise(row.allocated) > 0n) throw new BadRequestException('Settlement payments are already applied to this commission, so it cannot be voided.');
+      if (row.status === 'VOIDED')
+        throw new BadRequestException('This commission transaction is already voided.');
+      if (row.status === 'SETTLED')
+        throw new BadRequestException('A settled commission cannot be voided.');
+      if (paise(row.allocated) > 0n)
+        throw new BadRequestException(
+          'Settlement payments are already applied to this commission, so it cannot be voided.',
+        );
       await tx.$executeRaw`UPDATE lodge_commission_ledger SET status='VOIDED',voided_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=${ledgerId}::uuid`;
       await tx.auditLog.create({
         data: {

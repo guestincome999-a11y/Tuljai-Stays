@@ -41,7 +41,7 @@ export class OperationsService {
     const today = this.todayRange();
     const yesterday = { gte: new Date(today.gte.getTime() - 24 * 60 * 60 * 1000), lt: today.gte };
     const alive = { deletedAt: null } as const;
-    const collected = { AND: [this.commissionEligibleWhere], ...alive };
+    const collected = { status: 'PAID', booking: alive } as const;
     const [
       totalBookings,
       bookingsToday,
@@ -57,14 +57,14 @@ export class OperationsService {
       this.prisma.booking.count({ where: alive }),
       this.prisma.booking.count({ where: { ...alive, createdAt: today } }),
       this.prisma.booking.count({ where: { ...alive, createdAt: yesterday } }),
-      this.prisma.booking.aggregate({ _sum: { totalAmount: true }, where: collected }),
-      this.prisma.booking.aggregate({
-        _sum: { totalAmount: true },
-        where: { ...collected, createdAt: today },
+      this.prisma.paymentCollection.aggregate({ _sum: { amount: true }, where: collected }),
+      this.prisma.paymentCollection.aggregate({
+        _sum: { amount: true },
+        where: { ...collected, paidAt: today },
       }),
-      this.prisma.booking.aggregate({
-        _sum: { totalAmount: true },
-        where: { ...collected, createdAt: yesterday },
+      this.prisma.paymentCollection.aggregate({
+        _sum: { amount: true },
+        where: { ...collected, paidAt: yesterday },
       }),
       this.prisma.booking.count({ where: { ...alive, status: 'PENDING_OWNER_APPROVAL' } }),
       this.prisma.lodge.count({ where: { ...alive, verificationStatus: 'PENDING' } }),
@@ -76,10 +76,10 @@ export class OperationsService {
       bookingsToday,
       bookingsYesterday,
       pendingOwnerActions: pendingBookings + pendingLodges + pendingPhotos,
-      revenueToday: revenueToday._sum.totalAmount?.toString() ?? '0',
-      revenueYesterday: revenueYesterday._sum.totalAmount?.toString() ?? '0',
+      revenueToday: revenueToday._sum.amount?.toString() ?? '0',
+      revenueYesterday: revenueYesterday._sum.amount?.toString() ?? '0',
       totalBookings,
-      totalRevenue: totalRevenue._sum.totalAmount?.toString() ?? '0',
+      totalRevenue: totalRevenue._sum.amount?.toString() ?? '0',
     };
   }
 
@@ -97,19 +97,22 @@ export class OperationsService {
     // Pull one extra day so IST day boundaries are fully covered, then bucket in IST.
     const since = new Date(Date.now() - (span + 1) * 24 * 60 * 60 * 1000);
     const rows = await this.prisma.booking.findMany({
-      select: { createdAt: true, paymentStatus: true, status: true, totalAmount: true },
+      select: {
+        createdAt: true,
+        paymentStatus: true,
+        status: true,
+        totalAmount: true,
+        collections: { select: { amount: true, status: true, method: true } },
+      },
       where: { createdAt: { gte: since }, deletedAt: null },
     });
-    const collected = (row: (typeof rows)[number]): boolean =>
-      (row.paymentStatus === 'FULLY_PAID' &&
-        !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(row.status)) ||
-      (row.paymentStatus === 'PAY_AT_LODGE' &&
-        ['CHECKED_IN', 'CHECKED_OUT', 'COMPLETED'].includes(row.status));
     for (const row of rows) {
       const bucket = points.get(dayKey(row.createdAt));
       if (!bucket) continue;
       bucket.bookings += 1;
-      if (collected(row)) bucket.revenue += Number(row.totalAmount ?? 0);
+      bucket.revenue += row.collections
+        .filter((receipt) => receipt.status === 'PAID')
+        .reduce((sum, receipt) => sum + Number(receipt.amount), 0);
     }
     return [...points.entries()].map(([date, value]) => ({
       bookings: value.bookings,
@@ -145,6 +148,7 @@ export class OperationsService {
           paymentStatus: true,
           status: true,
           totalAmount: true,
+          collections: { select: { amount: true, method: true, status: true } },
         },
         where: { ...alive, createdAt: { gte: since } },
       }),
@@ -180,11 +184,6 @@ export class OperationsService {
       }),
     ]);
 
-    const collected = (row: (typeof rows)[number]): boolean =>
-      (row.paymentStatus === 'FULLY_PAID' &&
-        !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(row.status)) ||
-      (row.paymentStatus === 'PAY_AT_LODGE' &&
-        ['CHECKED_IN', 'CHECKED_OUT', 'COMPLETED'].includes(row.status));
     let online = 0;
     let payAtLodge = 0;
     let commission = 0;
@@ -192,13 +191,23 @@ export class OperationsService {
     for (const row of rows) {
       const entry = perLodge.get(row.lodgeId) ?? { bookings: 0, revenue: 0 };
       entry.bookings += 1;
-      if (collected(row)) {
-        const amount = Number(row.totalAmount ?? 0);
-        entry.revenue += amount;
+      const paid = row.collections.filter((receipt) => receipt.status === 'PAID');
+      const onlineAmount = paid
+        .filter((receipt) => receipt.method === 'ONLINE')
+        .reduce((sum, receipt) => sum + Number(receipt.amount), 0);
+      const offlineAmount = paid
+        .filter((receipt) => receipt.method === 'PAY_AT_LODGE')
+        .reduce((sum, receipt) => sum + Number(receipt.amount), 0);
+      entry.revenue += onlineAmount + offlineAmount;
+      online += onlineAmount;
+      payAtLodge += offlineAmount;
+      if (
+        (['FULLY_PAID', 'ADVANCE_PAID'].includes(row.paymentStatus) &&
+          !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(row.status)) ||
+        (row.paymentStatus === 'PAY_AT_LODGE' &&
+          ['CHECKED_IN', 'CHECKED_OUT', 'COMPLETED'].includes(row.status))
+      )
         commission += Number(row.commissionAmount ?? 0);
-        if (row.paymentStatus === 'FULLY_PAID') online += amount;
-        else payAtLodge += amount;
-      }
       perLodge.set(row.lodgeId, entry);
     }
     const topIds = [...perLodge.entries()]
@@ -399,13 +408,19 @@ export class OperationsService {
     const lodgeIds = await this.getOwnerLodgeIds(user);
     const today = this.todayRange();
     const where = { deletedAt: null, lodgeId: { in: lodgeIds } } satisfies Prisma.BookingWhereInput;
-    const [revenue, commission, financeRows, rating, recentNotifications] = await Promise.all([
+    const [
+      totals,
+      financeRows,
+      rating,
+      recentNotifications,
+      bookingCounts,
+      roomCounts,
+      pendingPhotoApprovals,
+      todayBookings,
+      todayCheckOuts,
+    ] = await Promise.all([
       this.prisma.booking.aggregate({
-        _sum: { totalAmount: true },
-        where: { ...where, AND: [this.commissionEligibleWhere] },
-      }),
-      this.prisma.booking.aggregate({
-        _sum: { commissionAmount: true },
+        _sum: { totalAmount: true, commissionAmount: true },
         where: { ...where, AND: [this.commissionEligibleWhere] },
       }),
       lodgeIds.length === 0
@@ -436,41 +451,48 @@ export class OperationsService {
         take: 5,
         where: { deletedAt: null, recipientUserId: user.id },
       }),
+      this.prisma.booking.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+        where: { ...where, status: { in: ['ACCEPTED', 'CHECKED_IN', 'PENDING_OWNER_APPROVAL'] } },
+      }),
+      this.prisma.room.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+        where: {
+          deletedAt: null,
+          lodgeId: { in: lodgeIds },
+          status: { in: ['AVAILABLE', 'OCCUPIED', 'MAINTENANCE'] },
+        },
+      }),
+      this.prisma.lodgePhoto.count({
+        where: { deletedAt: null, lodgeId: { in: lodgeIds }, approvalStatus: 'PENDING' },
+      }),
+      this.prisma.booking.count({ where: { ...where, createdAt: today } }),
+      this.prisma.booking.count({ where: { ...where, checkedOutAt: today } }),
     ]);
 
     const finance = financeRows[0] ?? { commissionPayable: '0', totalIncome: '0' };
 
     return {
-      acceptedBookings: await this.prisma.booking.count({
-        where: { ...where, status: 'ACCEPTED' },
-      }),
-      availableRooms: await this.prisma.room.count({
-        where: { deletedAt: null, lodgeId: { in: lodgeIds }, status: 'AVAILABLE' },
-      }),
+      acceptedBookings: bookingCounts.find((row) => row.status === 'ACCEPTED')?._count._all ?? 0,
+      availableRooms: roomCounts.find((row) => row.status === 'AVAILABLE')?._count._all ?? 0,
       averageRating: rating._avg.rating,
-      checkedInGuests: await this.prisma.booking.count({
-        where: { ...where, status: 'CHECKED_IN' },
-      }),
+      checkedInGuests: bookingCounts.find((row) => row.status === 'CHECKED_IN')?._count._all ?? 0,
       commissionPayable: finance.commissionPayable,
-      estimatedCommission: commission._sum.commissionAmount?.toString() ?? '0',
-      estimatedRevenue: revenue._sum.totalAmount?.toString() ?? '0',
+      estimatedCommission: totals._sum.commissionAmount?.toString() ?? '0',
+      estimatedRevenue: totals._sum.totalAmount?.toString() ?? '0',
       lodgesManaged: lodgeIds.length,
-      occupiedRooms: await this.prisma.room.count({
-        where: { deletedAt: null, lodgeId: { in: lodgeIds }, status: 'OCCUPIED' },
-      }),
-      pendingBookings: await this.prisma.booking.count({
-        where: { ...where, status: 'PENDING_OWNER_APPROVAL' },
-      }),
-      pendingPhotoApprovals: await this.prisma.lodgePhoto.count({
-        where: { deletedAt: null, lodgeId: { in: lodgeIds }, approvalStatus: 'PENDING' },
-      }),
+      occupiedRooms: roomCounts.find((row) => row.status === 'OCCUPIED')?._count._all ?? 0,
+      pendingBookings:
+        bookingCounts.find((row) => row.status === 'PENDING_OWNER_APPROVAL')?._count._all ?? 0,
+      pendingPhotoApprovals,
       recentNotifications,
-      roomsUnderMaintenance: await this.prisma.room.count({
-        where: { deletedAt: null, lodgeId: { in: lodgeIds }, status: 'MAINTENANCE' },
-      }),
+      roomsUnderMaintenance:
+        roomCounts.find((row) => row.status === 'MAINTENANCE')?._count._all ?? 0,
       totalIncome: finance.totalIncome,
-      todayBookings: await this.prisma.booking.count({ where: { ...where, createdAt: today } }),
-      todayCheckOuts: await this.prisma.booking.count({ where: { ...where, checkedOutAt: today } }),
+      todayBookings,
+      todayCheckOuts,
     };
   }
 
@@ -523,7 +545,10 @@ export class OperationsService {
   private readonly commissionEligibleWhere: Prisma.BookingWhereInput = {
     OR: [
       { paymentStatus: 'PAY_AT_LODGE', status: { in: ['CHECKED_IN', 'CHECKED_OUT', 'COMPLETED'] } },
-      { paymentStatus: 'FULLY_PAID', status: { notIn: ['CANCELLED', 'REJECTED', 'EXPIRED'] } },
+      {
+        paymentStatus: { in: ['FULLY_PAID', 'ADVANCE_PAID'] },
+        status: { notIn: ['CANCELLED', 'REJECTED', 'EXPIRED'] },
+      },
     ],
   };
 

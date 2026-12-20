@@ -2,6 +2,7 @@ import type {
   Booking,
   BookingGuestIdProofUpload,
   BookingLock,
+  BookingPaymentSnapshot,
   BookingLodgeContact,
   AvailabilityResponse,
 } from '@tuljai/types';
@@ -15,6 +16,7 @@ import {
 import { newCheckoutAttemptKey } from '../checkout-attempt';
 
 export interface BookingLockRequest {
+  paymentMethod?: 'ONLINE' | 'PARTIAL';
   checkInDate: string;
   checkOutDate: string;
   lodgeId: string;
@@ -35,7 +37,9 @@ export interface CreateBookingRequest {
   lockCode: string;
   numberOfAdults: number;
   numberOfChildren: number;
-  paymentMethod?: 'ONLINE' | 'PAY_AT_LODGE';
+  paymentMethod?: 'ONLINE' | 'PAY_AT_LODGE' | 'PARTIAL';
+  partialPolicyAccepted?: boolean;
+  paymentPolicyVersion?: number;
   specialRequest?: string;
 }
 
@@ -72,6 +76,7 @@ export interface EnrichedBooking {
 }
 
 export interface PrepaidOrder {
+  paymentSnapshot?: BookingPaymentSnapshot;
   lockCode: string;
   keyId: string;
   orderId: string;
@@ -155,7 +160,7 @@ export async function confirmPrepaidBooking(
 ): Promise<Booking> {
   return apiClient.post<Booking>('/payments/prepaid/confirm', {
     ...input,
-    paymentMethod: 'ONLINE',
+    paymentMethod: input.paymentMethod ?? 'ONLINE',
   });
 }
 
@@ -257,7 +262,10 @@ async function enrichBooking(
 
 /** Must succeed before checkout opens; required for server-only recovery. */
 export async function preparePrepaidIntent(input: CreateBookingRequest): Promise<void> {
-  await apiClient.post('/payments/prepaid/prepare', { ...input, paymentMethod: 'ONLINE' });
+  await apiClient.post('/payments/prepaid/prepare', {
+    ...input,
+    paymentMethod: input.paymentMethod ?? 'ONLINE',
+  });
 }
 export interface PaymentRecoveryStatus {
   newCheckoutAllowed?: boolean;

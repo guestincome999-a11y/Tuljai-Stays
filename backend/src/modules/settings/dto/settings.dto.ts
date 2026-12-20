@@ -1,4 +1,30 @@
-import { Allow, IsBoolean, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  Allow,
+  Equals,
+  IsBoolean,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
+
+export class UpdatePaymentConfigurationDto {
+  @IsBoolean() fullOnlineEnabled!: boolean;
+  @IsBoolean() payAtLodgeEnabled!: boolean;
+  @IsBoolean() partialBookingEnabled!: boolean;
+  @Equals(true) partialBookingNonRefundable!: true;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  partialBookingAdvanceAmount!: number;
+  @IsString() @MinLength(30) @MaxLength(4000) paymentPolicyText!: string;
+  @IsInt() @Min(1) configurationVersion!: number;
+  @IsString() @MinLength(3) @MaxLength(500) changeDescription!: string;
+}
 
 export class UpdateSystemSettingDto {
   @Allow()
