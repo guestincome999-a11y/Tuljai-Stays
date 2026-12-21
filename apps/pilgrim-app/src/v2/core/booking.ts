@@ -24,7 +24,6 @@ export interface StayRequest {
 
 export interface GuestBookingDetails {
   paymentMethod?: 'ONLINE' | 'PARTIAL';
-  partialPolicyAccepted?: boolean;
   paymentPolicyVersion?: number;
   guestEmail?: string;
   guestIdProof: BookingGuestIdProofUpload;
@@ -86,7 +85,6 @@ export async function releasePrepaidHold(lockCode: string): Promise<void> {
 
 function bookingFields(details: GuestBookingDetails) {
   return {
-    partialPolicyAccepted: details.partialPolicyAccepted,
     paymentPolicyVersion: details.paymentPolicyVersion,
     checkoutDateFlexible: false,
     guestEmail: details.guestEmail,

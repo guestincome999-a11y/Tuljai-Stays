@@ -2,6 +2,11 @@ import { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  partialPaymentHeading,
+  partialPaymentTerms,
+} from '../../../features/bookings/partialPaymentTerms';
+import { usePaymentConfiguration } from '../../../settings/usePaymentConfiguration';
 import { useRemoteConfig } from '../../core/config';
 import { useColors } from '../../design/theme';
 import { gutter, radius, space } from '../../design/tokens';
@@ -36,10 +41,23 @@ export function LegalScreen({ kind, onBack }: { kind: LegalDocumentKind; onBack:
   const insets = useSafeAreaInsets();
   const { t } = useLang();
   const { config } = useRemoteConfig();
-  const blocks = useMemo(
-    () => readOverride(config.settings[`legal_${kind}`]) ?? LEGAL_DOCUMENTS[kind],
-    [config.settings, kind],
-  );
+  const paymentConfig = usePaymentConfiguration();
+  const blocks = useMemo(() => {
+    const document = readOverride(config.settings[`legal_${kind}`]) ?? LEGAL_DOCUMENTS[kind];
+    if (kind !== 'terms') return document;
+    const cancellation = document.findIndex(
+      (block) => block.kind === 'heading' && /cancellation/i.test(block.text),
+    );
+    const position = cancellation < 0 ? document.length : cancellation;
+    const result = [...document];
+    result.splice(
+      position,
+      0,
+      { kind: 'heading', text: partialPaymentHeading },
+      { kind: 'paragraph', text: partialPaymentTerms(paymentConfig) },
+    );
+    return result;
+  }, [config.settings, kind, paymentConfig]);
   const title = kind === 'privacy' ? accountStrings.legalPrivacy : accountStrings.legalTerms;
 
   return (

@@ -38,7 +38,6 @@ export interface CreateBookingRequest {
   numberOfAdults: number;
   numberOfChildren: number;
   paymentMethod?: 'ONLINE' | 'PAY_AT_LODGE' | 'PARTIAL';
-  partialPolicyAccepted?: boolean;
   paymentPolicyVersion?: number;
   specialRequest?: string;
 }

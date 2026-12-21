@@ -13,13 +13,15 @@ export interface PaymentConfiguration {
   updatedBy: string | null;
 }
 
-/** Immutable terms agreed for this transaction; monetary values are INR. */
+/** Immutable terms for this transaction. Monetary values are INR. */
 export interface BookingPaymentSnapshot {
   mode: BookingPaymentMode;
   configuration: PaymentConfiguration;
   totalAmount: number;
   onlineAmount: number;
   lodgeAmount: number;
+  policySource?: 'TERMS_AND_CONDITIONS';
+  /** Only older clients collected an explicit checkbox response. */
   policyAcceptedAt?: string;
   policyAcceptedBy?: string;
 }

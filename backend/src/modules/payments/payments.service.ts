@@ -294,14 +294,14 @@ export class PaymentsService {
     if (terms && terms.mode !== dto.paymentMethod)
       throw new BadRequestException('Payment mode does not match this order');
     if (terms?.mode === 'PARTIAL') {
+      // Current clients show the policy in Terms & Conditions. Older clients
+      // still submit a checkbox result, which must never be inferred or ignored.
       if (
-        dto.partialPolicyAccepted !== true ||
+        (dto.partialPolicyAccepted !== undefined && dto.partialPolicyAccepted !== true) ||
         dto.paymentPolicyVersion !== terms.configuration.paymentPolicyVersion
       )
-        throw new BadRequestException(
-          'Accept the current non-refundable advance policy before payment',
-        );
-      if (!terms.policyAcceptedAt) {
+        throw new BadRequestException('Payment terms do not match this order. Refresh checkout.');
+      if (dto.partialPolicyAccepted === true && !terms.policyAcceptedAt) {
         terms.policyAcceptedAt = new Date().toISOString();
         terms.policyAcceptedBy = user.id;
         await this.prisma.bookingLock.updateMany({

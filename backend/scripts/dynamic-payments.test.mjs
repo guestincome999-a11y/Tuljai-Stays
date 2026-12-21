@@ -236,7 +236,6 @@ test(
           guestIdProofStoragePath: 'test-owned-upload',
           numberOfAdults: 1,
           numberOfChildren: 0,
-          partialPolicyAccepted: true,
           paymentPolicyVersion: hold.paymentSnapshot?.configuration.paymentPolicyVersion,
         };
       }
@@ -397,7 +396,7 @@ test(
         await assert.rejects(bookings.createBooking(details(lock), f.user), /verified prepaid/);
       });
       await t.test(
-        'partial order uses exact advance, immutable pricing, policy consent and recovery',
+        'partial checkout needs only a matching policy version and preserves the original price during recovery',
         async () => {
           await configure({
             fullOnlineEnabled: false,
@@ -424,18 +423,22 @@ test(
           const dto = details(hold);
           await assert.rejects(
             payments.preparePrepaidIntent({ ...dto, partialPolicyAccepted: false }, f.user),
-            /Accept/,
+            /Payment terms/,
+          );
+          await assert.rejects(
+            payments.preparePrepaidIntent({ ...dto, paymentPolicyVersion: undefined }, f.user),
+            /Payment terms/,
           );
           await assert.rejects(
             payments.preparePrepaidIntent({ ...dto, paymentPolicyVersion: 999 }, f.user),
-            /Accept/,
+            /Payment terms/,
           );
           await payments.preparePrepaidIntent(dto, f.user);
           const frozen = await db.bookingLock.findUniqueOrThrow({
             where: { lockCode: hold.lockCode },
           });
-          assert.equal(frozen.paymentSnapshot.policyAcceptedBy, f.user.id);
-          assert.ok(frozen.paymentSnapshot.policyAcceptedAt);
+          assert.equal(frozen.paymentSnapshot.policyAcceptedBy, undefined);
+          assert.equal(frozen.paymentSnapshot.policyAcceptedAt, undefined);
           await configure({
             partialBookingAdvanceAmount: 700,
             partialBookingEnabled: false,
@@ -449,6 +452,9 @@ test(
           assert.equal(status.status, 'CONFIRMED');
           const booking = await db.booking.findUniqueOrThrow({ where: { id: status.bookingId } });
           assert.equal(booking.paymentStatus, 'ADVANCE_PAID');
+          assert.equal(booking.paymentSnapshot.policyAcceptedAt, undefined);
+          assert.equal(booking.paymentSnapshot.policyAcceptedBy, undefined);
+          assert.equal(booking.paymentSnapshot.policySource, 'TERMS_AND_CONDITIONS');
           assert.equal(booking.advanceAmount.toString(), '500');
           assert.equal(booking.balanceAmount.toString(), '2500');
           assert.equal(booking.totalAmount.toString(), '3000');
@@ -509,6 +515,16 @@ test(
           assert.equal(ledger[0].status, 'VOIDED');
         },
       );
+      await t.test('older app orders still retain explicit checkbox evidence after capture', async () => {
+        const f = await fixture();
+        const hold = await payments.createPrepaidHold({ ...f.stay, paymentMethod: 'PARTIAL' }, f.user);
+        const dto = { ...details(hold), partialPolicyAccepted: true };
+        await payments.preparePrepaidIntent(dto, f.user);
+        const result = await payments.confirmPrepaidBooking(dto, f.user, capture(hold));
+        const booking = await db.booking.findUniqueOrThrow({ where: { id: result.id } });
+        assert.equal(booking.paymentSnapshot.policyAcceptedBy, f.user.id);
+        assert.ok(booking.paymentSnapshot.policyAcceptedAt);
+      });
       await t.test(
         'exceptional admin cancellation uses existing full-refund workflow',
         async () => {

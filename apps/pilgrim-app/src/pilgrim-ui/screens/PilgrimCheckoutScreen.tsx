@@ -72,7 +72,6 @@ export function PilgrimCheckoutScreen() {
   const router = useRouter();
   const auth = useAuth();
   const paymentConfig = usePaymentConfiguration();
-  const [partialAccepted, setPartialAccepted] = useState(false);
   const [orderTerms, setOrderTerms] = useState<BookingPaymentSnapshot | null>(null);
   const { createBooking, lodges, t } = usePilgrimApp();
   const lodge = lodges.find((item) => item.id === params.lodgeId);
@@ -229,9 +228,6 @@ export function PilgrimCheckoutScreen() {
     orderTerms?.mode === 'PARTIAL'
       ? orderTerms.onlineAmount
       : (paymentConfig?.partialBookingAdvanceAmount ?? 0);
-  useEffect(() => {
-    setPartialAccepted(false);
-  }, [policyConfig?.paymentPolicyVersion, advance, paymentMethod]);
   const prepaidSignature = `${lodge?.id ?? ''}|${room?.id ?? ''}|${checkInDate}|${checkOutDate}|${paymentMethod}`;
 
   // Live availability for the chosen dates, checked as soon as they change.
@@ -503,7 +499,6 @@ export function PilgrimCheckoutScreen() {
   const reviewDetails = uploadedIdProof
     ? {
         paymentMethod: paymentMethod === 'PARTIAL' ? ('PARTIAL' as const) : ('ONLINE' as const),
-        partialPolicyAccepted: paymentMethod === 'PARTIAL' ? partialAccepted : undefined,
         paymentPolicyVersion:
           paymentMethod === 'PARTIAL' ? policyConfig?.paymentPolicyVersion : undefined,
         checkoutDateFlexible: false,
@@ -523,7 +518,7 @@ export function PilgrimCheckoutScreen() {
     step === 3 &&
       preparationAllowed &&
       paymentMethod !== 'PAY_AT_LODGE' &&
-      (paymentMethod !== 'PARTIAL' || (partialAccepted && advance > 0 && advance < total)) &&
+      (paymentMethod !== 'PARTIAL' || (advance > 0 && advance < total)) &&
       reviewDetails &&
       auth.user?.id
       ? JSON.stringify([auth.user.id, prepaidSignature, reviewDetails, prepaidRefreshTick])
@@ -648,11 +643,8 @@ export function PilgrimCheckoutScreen() {
         setSubmitting(false);
       }
     }
-    if (
-      !anyAllowed ||
-      (paymentMethod === 'PARTIAL' && (!partialAccepted || advance <= 0 || advance >= total))
-    ) {
-      setPaymentFailure('Select an available payment mode and accept the advance policy.');
+    if (!anyAllowed || (paymentMethod === 'PARTIAL' && (advance <= 0 || advance >= total))) {
+      setPaymentFailure('Select an available payment mode.');
       return;
     }
     if (paymentMethod === 'PAY_AT_LODGE' && priceQuote.amount === null) {
@@ -664,8 +656,8 @@ export function PilgrimCheckoutScreen() {
       setStep(1);
       return;
     }
-    if (!validateGuestDetails() || !agree) {
-      if (!agree) {
+    if (!validateGuestDetails() || (paymentMethod !== 'PARTIAL' && !agree)) {
+      if (paymentMethod !== 'PARTIAL' && !agree) {
         Alert.alert(
           t('Accept booking terms', 'बुकिंग अटी स्वीकारा'),
           t(
@@ -1153,28 +1145,8 @@ export function PilgrimCheckoutScreen() {
           {!anyAllowed ? (
             <Text>Online booking is temporarily unavailable. Please try again later.</Text>
           ) : null}
-          {paymentMethod === 'PARTIAL' && partialAllowed ? (
-            <View className="gap-3 rounded-3xl bg-white p-5">
-              <Text className="font-bold">Partial Booking Advance — Non-Refundable Policy</Text>
-              <Text>{policyConfig?.paymentPolicyText}</Text>
-              <Text>
-                Total {formatRupees(total)} · Advance {formatRupees(advance)} · Remaining at lodge{' '}
-                {formatRupees(Math.max(total - advance, 0))}
-              </Text>
-              {advance >= total ? (
-                <Text>Select another mode: the advance must be less than the booking total.</Text>
-              ) : null}
-              <Pressable
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: partialAccepted }}
-                onPress={() => setPartialAccepted((value) => !value)}
-              >
-                <Text>
-                  {partialAccepted ? '[x]' : '[ ]'} I have read and agree to the non-refundable
-                  partial booking advance policy.
-                </Text>
-              </Pressable>
-            </View>
+          {paymentMethod === 'PARTIAL' && partialAllowed && (advance <= 0 || advance >= total) ? (
+            <Text>Select another mode: the advance must be less than the booking total.</Text>
           ) : null}
           <View className="rounded-3xl border border-warm-100 bg-white p-5">
             <Text className="text-lg font-extrabold text-warm-900">
@@ -1189,22 +1161,24 @@ export function PilgrimCheckoutScreen() {
               <Text className="text-2xl font-extrabold text-maroon-700">{formatRupees(total)}</Text>
             </View>
           </View>
-          <Pressable
-            onPress={() => setAgree((value) => !value)}
-            className="flex-row items-start gap-3"
-          >
-            <MaterialCommunityIcons
-              color={agree ? ui.saffronDeep : ui.muted}
-              name={agree ? 'checkbox-marked' : 'checkbox-blank-outline'}
-              size={24}
-            />
-            <Text className="flex-1 text-sm leading-5 text-warm-600">
-              {t(
-                'I agree to the lodge rules, guest policy and cancellation terms.',
-                'मी लॉजचे नियम, पाहुणे धोरण आणि रद्दीकरण अटी मान्य करतो/करते.',
-              )}
-            </Text>
-          </Pressable>
+          {paymentMethod !== 'PARTIAL' ? (
+            <Pressable
+              onPress={() => setAgree((value) => !value)}
+              className="flex-row items-start gap-3"
+            >
+              <MaterialCommunityIcons
+                color={agree ? ui.saffronDeep : ui.muted}
+                name={agree ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                size={24}
+              />
+              <Text className="flex-1 text-sm leading-5 text-warm-600">
+                {t(
+                  'I agree to the lodge rules, guest policy and cancellation terms.',
+                  'मी लॉजचे नियम, पाहुणे धोरण आणि रद्दीकरण अटी मान्य करतो/करते.',
+                )}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -1218,21 +1192,21 @@ export function PilgrimCheckoutScreen() {
             roomFull ||
             submitting ||
             !anyAllowed ||
-            (paymentMethod === 'PARTIAL' &&
-              (!partialAccepted || advance <= 0 || advance >= total)) ||
+            (paymentMethod === 'PARTIAL' && (advance <= 0 || advance >= total)) ||
             (paymentMethod !== 'PAY_AT_LODGE' && !readyPayment.ready)
           }
-          icon={paymentMethod === 'ONLINE' ? 'lock-outline' : 'check-circle-outline'}
-          loading={paymentMethod !== 'ONLINE' && submitting}
+          icon={paymentMethod !== 'PAY_AT_LODGE' ? 'lock-outline' : 'check-circle-outline'}
+          loading={paymentMethod === 'PAY_AT_LODGE' && submitting}
           onPress={() => void confirmBooking()}
         >
           {paymentMethod !== 'PAY_AT_LODGE' && !readyPayment.ready
             ? t('Preparing secure checkout…', 'सुरक्षित पेमेंट तयार होत आहे…')
-            : paymentMethod === 'PARTIAL'
-              ? `Pay ${formatRupees(advance)} & Confirm Booking`
-              : paymentMethod === 'ONLINE'
-                ? t(`Pay ${formatRupees(total)}`, `${formatRupees(total)} भरा`)
-                : t('Confirm booking', 'बुकिंग निश्चित करा')}
+            : paymentMethod === 'PAY_AT_LODGE'
+              ? t('Confirm booking', 'बुकिंग निश्चित करा')
+              : t(
+                  `Pay ${formatRupees(paymentMethod === 'PARTIAL' ? advance : total)}`,
+                  `${formatRupees(paymentMethod === 'PARTIAL' ? advance : total)} भरा`,
+                )}
         </PrimaryButton>
       )}
       <Text className="text-center text-xs text-warm-500">
@@ -1251,7 +1225,7 @@ export function PilgrimCheckoutScreen() {
           <Text>{readyPayment.error} · Tap to retry</Text>
         </Pressable>
       ) : null}
-      {step === 3 && paymentMethod === 'ONLINE' && (prepaidPreparing || prepaidError) ? (
+      {step === 3 && paymentMethod !== 'PAY_AT_LODGE' && (prepaidPreparing || prepaidError) ? (
         <Text className="text-center text-xs text-warm-400">
           {prepaidPreparing
             ? t('Setting up secure payment…', 'सुरक्षित पेमेंट तयार होत आहे…')

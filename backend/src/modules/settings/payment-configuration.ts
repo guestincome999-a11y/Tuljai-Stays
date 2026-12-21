@@ -70,6 +70,6 @@ export function retainsPartialAdvance(value: unknown, pilgrimCancellation: boole
     pilgrimCancellation &&
     snapshot?.mode === 'PARTIAL' &&
     snapshot.configuration.partialBookingNonRefundable === true &&
-    Boolean(snapshot.policyAcceptedAt)
+    (snapshot.policySource === 'TERMS_AND_CONDITIONS' || Boolean(snapshot.policyAcceptedAt))
   );
 }

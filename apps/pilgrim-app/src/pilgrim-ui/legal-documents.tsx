@@ -1,6 +1,12 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { ScrollView, Text, View } from 'react-native';
 
+import {
+  partialPaymentHeading,
+  partialPaymentTerms,
+} from '../features/bookings/partialPaymentTerms';
+import { usePaymentConfiguration } from '../settings/usePaymentConfiguration';
+
 import { ui } from './components';
 
 export type LegalDocumentKind = 'privacy' | 'terms';
@@ -242,6 +248,7 @@ function PrivacyContent() {
 }
 
 function TermsContent() {
+  const paymentConfig = usePaymentConfiguration();
   return (
     <View className="gap-4">
       <Para>
@@ -323,20 +330,23 @@ function TermsContent() {
         provides otherwise.
       </Para>
 
+      <Heading>{partialPaymentHeading}</Heading>
+      <Para>{partialPaymentTerms(paymentConfig)}</Para>
+
       <Heading>8. Cancellation, refund and failed payments</Heading>
       <Para>
-        For pilgrim cancellations, a 20% cancellation fee applies on the check-in day or the day
-        before (80% refund). A 10% fee applies 2–3 calendar days before check-in (90% refund).
-        Cancellations 4 or more calendar days before check-in have no cancellation fee (100%
-        refund). Days are calculated using India Standard Time. The booking’s recorded cancellation
-        policy and the refund preview apply. Refunds cover captured online payments, less prior
-        refunds. Operational cancellations by Tuljai Stays, including room full or unavailable, have
-        no fee. For a pilgrim support-request cancellation, an administrator may record a justified
-        deduction against the linked support request; the deduction and reason remain in the booking
-        audit trail. Eligible refunds return to the original payment method, normally within 5–7
-        business days after initiation. Initiation does not mean that your bank has credited the
-        amount. Pay-at-Lodge bookings do not receive a Razorpay refund because no online payment was
-        collected.
+        For pilgrim cancellations of fully prepaid bookings, a 20% cancellation fee applies on the
+        check-in day or the day before (80% refund). A 10% fee applies 2–3 calendar days before
+        check-in (90% refund). Cancellations 4 or more calendar days before check-in have no
+        cancellation fee (100% refund). Days are calculated using India Standard Time. The booking’s
+        recorded cancellation policy and the refund preview apply. Refunds cover captured online
+        payments, less prior refunds. Operational cancellations by Tuljai Stays, including room full
+        or unavailable, have no fee. For a pilgrim support-request cancellation, an administrator
+        may record a justified deduction against the linked support request; the deduction and
+        reason remain in the booking audit trail. Eligible refunds return to the original payment
+        method, normally within 5–7 business days after initiation. Initiation does not mean that
+        your bank has credited the amount. Pay-at-Lodge bookings do not receive a Razorpay refund
+        because no online payment was collected.
       </Para>
       <Para>
         Cancellation eligibility, refund amount and timing depend on the cancellation terms shown
