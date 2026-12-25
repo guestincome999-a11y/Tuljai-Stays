@@ -848,6 +848,9 @@ export class BookingsService {
       await this.lodgeAccessService.assertCanManageLodge(user, query.lodgeId);
     }
 
+    const createdOn = query.createdOn
+      ? new Date(`${query.createdOn.slice(0, 10)}T00:00:00+05:30`)
+      : null;
     const checkInFrom = this.parseOptionalDate(query.checkInFrom);
     const checkInTo = this.parseOptionalDate(query.checkInTo);
     const checkOutFrom = this.parseOptionalDate(query.checkOutFrom);
@@ -894,6 +897,9 @@ export class BookingsService {
       ...(query.payment === 'PAY_AT_LODGE' ? { paymentStatus: PaymentStatus.PAY_AT_LODGE } : {}),
       ...(query.payment === 'PREPAID'
         ? { paymentStatus: { in: [PaymentStatus.ADVANCE_PAID, PaymentStatus.FULLY_PAID] } }
+        : {}),
+      ...(createdOn
+        ? { createdAt: { gte: createdOn, lt: new Date(createdOn.getTime() + 86_400_000) } }
         : {}),
       ...(query.date
         ? {

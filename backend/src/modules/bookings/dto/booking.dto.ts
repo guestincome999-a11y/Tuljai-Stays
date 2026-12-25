@@ -79,6 +79,7 @@ export class OwnerBookingsQueryDto {
   @IsEnum(BookingStatus) @IsOptional() status?: BookingStatus;
   @IsOptional() @IsString() lodgeId?: string;
   @IsDateString() @IsOptional() date?: string;
+  @IsDateString() @IsOptional() createdOn?: string;
   @IsDateString() @IsOptional() checkInFrom?: string;
   @IsDateString() @IsOptional() checkInTo?: string;
   @IsDateString() @IsOptional() checkOutFrom?: string;

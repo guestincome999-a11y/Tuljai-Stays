@@ -31,6 +31,7 @@ export interface OwnerBookingsFilters {
   checkOutFrom?: string;
   checkOutTo?: string;
   date?: string;
+  createdOn?: string;
   limit?: number;
   order?: 'asc' | 'desc';
   payment?: 'PAY_AT_LODGE' | 'PREPAID';
@@ -58,6 +59,7 @@ export function useOwnerBookings(
     checkOutFrom,
     checkOutTo,
     date,
+    createdOn,
     limit = PAGE_SIZE,
     order,
     payment,
@@ -75,6 +77,7 @@ export function useOwnerBookings(
       checkOutFrom,
       checkOutTo,
       date,
+      createdOn,
       limit,
       lodgeId: lodgeId ?? undefined,
       order,
@@ -89,6 +92,7 @@ export function useOwnerBookings(
       checkOutFrom,
       checkOutTo,
       date,
+      createdOn,
       limit,
       lodgeId,
       order,

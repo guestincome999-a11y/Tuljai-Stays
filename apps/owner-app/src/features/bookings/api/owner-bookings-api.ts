@@ -25,6 +25,7 @@ export interface OwnerBookingsQuery {
   checkOutFrom?: string;
   checkOutTo?: string;
   date?: string;
+  createdOn?: string;
   limit?: number;
   lodgeId?: string;
   order?: 'asc' | 'desc';

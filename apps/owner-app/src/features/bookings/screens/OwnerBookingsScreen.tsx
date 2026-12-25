@@ -24,7 +24,7 @@ import { useOwnerBookings } from '../hooks/useOwnerBookings';
 import type { OwnerBookingsFilters } from '../hooks/useOwnerBookings';
 import { addDays, formatDateKey, indiaDateKey, toDateKey } from '../utils/booking-display';
 
-type WhenKey = 'ALL' | 'TODAY' | 'UPCOMING' | 'PAST' | 'CUSTOM';
+type WhenKey = 'ALL' | 'BOOKED_TODAY' | 'TODAY' | 'UPCOMING' | 'PAST' | 'CUSTOM';
 type PaymentFilter = 'PAY_AT_LODGE' | 'PREPAID' | null;
 
 interface DateRange {
@@ -34,6 +34,7 @@ interface DateRange {
 
 const whenFilters: Array<{ key: Exclude<WhenKey, 'CUSTOM'>; label: string }> = [
   { key: 'ALL', label: 'All' },
+  { key: 'BOOKED_TODAY', label: 'Booked today' },
   { key: 'TODAY', label: 'Today' },
   { key: 'UPCOMING', label: 'Upcoming / Active' },
   { key: 'PAST', label: 'Past' },
@@ -71,6 +72,8 @@ function resolveFilters(
   const paymentFilter = payment ? { payment } : {};
 
   switch (when) {
+    case 'BOOKED_TODAY':
+      return { ...paymentFilter, createdOn: indiaDateKey(today) };
     case 'TODAY':
       return { ...paymentFilter, date: indiaDateKey(today) };
     case 'UPCOMING':
@@ -110,14 +113,20 @@ export function OwnerBookingsScreen() {
     return () => clearTimeout(timeout);
   }, [search]);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
-  const [when, setWhen] = useState<WhenKey>(period === 'today' ? 'TODAY' : 'ALL');
-  useEffect(() => {
-    if (period === 'today') setWhen('TODAY');
-  }, [period]);
+  const [when, setWhen] = useState<WhenKey>(period === 'booked-today' ? 'BOOKED_TODAY' : 'ALL');
   const [customRange, setCustomRange] = useState<DateRange | null>(null);
   const [pickerVisible, setPickerVisible] = useState(false);
   const [payment, setPayment] = useState<PaymentFilter>(null);
   const [activeStatus, setActiveStatus] = useState<BookingStatus | null>(null);
+  useEffect(() => {
+    if (period !== 'booked-today') return;
+    setWhen('BOOKED_TODAY');
+    setActiveStatus(null);
+    setPayment(null);
+    setSearch('');
+    setSearchQuery('');
+    router.setParams({ period: undefined });
+  }, [period, router]);
   const lodgeId = assignedLodges.selectedLodge?.id ?? null;
   const bookings = useOwnerBookings(lodgeId, activeStatus, {
     ...resolveFilters(when, customRange, payment),
@@ -172,6 +181,7 @@ export function OwnerBookingsScreen() {
                 {(
                   [
                     { label: 'All', date: 'ALL', status: null },
+                    { label: 'Booked today', date: 'BOOKED_TODAY', status: null },
                     { label: 'Upcoming', date: 'UPCOMING', status: null },
                     { label: 'Completed', date: 'ALL', status: 'COMPLETED' },
                     { label: 'Cancelled', date: 'ALL', status: 'CANCELLED' },

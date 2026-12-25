@@ -38,7 +38,7 @@ export function DashboardScreen() {
   const lodgeId = selectedLodge?.id ?? null;
   const finance = useOwnerFinanceSummary(lodgeId);
   const financeDashboard = finance.data?.dashboard;
-  const todayBookings = useOwnerBookings(lodgeId, null, { date: indiaDateKey(), limit: 1 });
+  const todayBookings = useOwnerBookings(lodgeId, null, { createdOn: indiaDateKey(), limit: 1 });
   const availableTonight = useTonightAvailability(
     selectedLodge,
     roomBoard.roomTypes,
@@ -73,7 +73,7 @@ export function DashboardScreen() {
           ? String(todayBookings.totalItems)
           : '—',
       icon: 'calendar-check-outline',
-      onPress: () => router.push({ pathname: '/(app)/bookings', params: { period: 'today' } }),
+      onPress: () => router.push({ pathname: '/(app)/bookings', params: { period: 'booked-today' } }),
     },
     {
       label: tr('Available Rooms'),
