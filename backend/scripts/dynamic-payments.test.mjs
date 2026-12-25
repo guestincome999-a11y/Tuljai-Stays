@@ -78,15 +78,24 @@ test('payment settings and collection routes keep authentication and unique rout
   const { RolesGuard } = require('../src/modules/auth/guards/roles.guard.ts');
   const guard = new RolesGuard(new Reflector(), { $queryRaw: async () => [] });
   for (const [role, allowed] of [
-    ['ADMIN', true], ['SUPER_ADMIN', true], ['FINANCE_ADMIN', true],
-    ['OWNER', false], ['PILGRIM', false], ['STAFF', false], ['ANALYST', false],
+    ['ADMIN', true],
+    ['SUPER_ADMIN', true],
+    ['FINANCE_ADMIN', true],
+    ['OWNER', false],
+    ['PILGRIM', false],
+    ['STAFF', false],
+    ['ANALYST', false],
   ]) {
     const context = {
       getHandler: () => SettingsController.prototype.updatePaymentConfiguration,
       getClass: () => SettingsController,
       switchToHttp: () => ({ getRequest: () => ({ user: { id: 'actor', roles: [role] } }) }),
     };
-    assert.equal(await guard.canActivate(context), allowed, `Payment configuration access for ${role}`);
+    assert.equal(
+      await guard.canActivate(context),
+      allowed,
+      `Payment configuration access for ${role}`,
+    );
   }
 });
 
@@ -145,8 +154,13 @@ test(
       const orders = new Map();
       const captured = new Map();
       let gatewayCreates = 0;
+      let rejectOrder = false;
+      const {
+        RazorpayOrderRejectedException,
+      } = require('../src/modules/payments/providers/razorpay.provider.ts');
       const provider = {
         async createPayment(input) {
+          if (rejectOrder) throw new RazorpayOrderRejectedException('Gateway rejected this order');
           gatewayCreates++;
           const order = { orderId: `order_${randomUUID()}`, amount: input.amount, currency: 'INR' };
           orders.set(order.orderId, order);
@@ -515,16 +529,22 @@ test(
           assert.equal(ledger[0].status, 'VOIDED');
         },
       );
-      await t.test('older app orders still retain explicit checkbox evidence after capture', async () => {
-        const f = await fixture();
-        const hold = await payments.createPrepaidHold({ ...f.stay, paymentMethod: 'PARTIAL' }, f.user);
-        const dto = { ...details(hold), partialPolicyAccepted: true };
-        await payments.preparePrepaidIntent(dto, f.user);
-        const result = await payments.confirmPrepaidBooking(dto, f.user, capture(hold));
-        const booking = await db.booking.findUniqueOrThrow({ where: { id: result.id } });
-        assert.equal(booking.paymentSnapshot.policyAcceptedBy, f.user.id);
-        assert.ok(booking.paymentSnapshot.policyAcceptedAt);
-      });
+      await t.test(
+        'older app orders still retain explicit checkbox evidence after capture',
+        async () => {
+          const f = await fixture();
+          const hold = await payments.createPrepaidHold(
+            { ...f.stay, paymentMethod: 'PARTIAL' },
+            f.user,
+          );
+          const dto = { ...details(hold), partialPolicyAccepted: true };
+          await payments.preparePrepaidIntent(dto, f.user);
+          const result = await payments.confirmPrepaidBooking(dto, f.user, capture(hold));
+          const booking = await db.booking.findUniqueOrThrow({ where: { id: result.id } });
+          assert.equal(booking.paymentSnapshot.policyAcceptedBy, f.user.id);
+          assert.ok(booking.paymentSnapshot.policyAcceptedAt);
+        },
+      );
       await t.test(
         'exceptional admin cancellation uses existing full-refund workflow',
         async () => {
@@ -610,6 +630,151 @@ test(
           await payments.reconcileOrder(hold.orderId);
           await payments.reconcileOrder(hold.orderId);
           assert.equal(await db.booking.count({ where: { pilgrimUserId: f.user.id } }), 1);
+        },
+      );
+      await t.test(
+        'switching modes releases a warm order and concurrent pilgrims cannot take the same room',
+        async () => {
+          await configure({
+            fullOnlineEnabled: true,
+            partialBookingEnabled: true,
+            partialBookingAdvanceAmount: 200,
+          });
+          const f = await fixture(2000);
+          const online = await payments.createPrepaidHold(f.stay, f.user, randomUUID());
+          assert.deepEqual(await payments.releasePrepaidHold(online.lockCode, f.user), {
+            released: true,
+          });
+          const second = { ...f.user, id: (await db.user.create({ data: {} })).id };
+          const requests = await Promise.allSettled(
+            [f.user, second].map((user) =>
+              payments.createPrepaidHold(
+                { ...f.stay, paymentMethod: 'PARTIAL' },
+                user,
+                randomUUID(),
+              ),
+            ),
+          );
+          assert.equal(requests.filter((item) => item.status === 'fulfilled').length, 1);
+          const confirmed = requests.find((item) => item.status === 'fulfilled').value;
+          assert.equal(confirmed.amount, 20000);
+          assert.match(
+            requests.find((item) => item.status === 'rejected').reason.message,
+            /not available for the selected dates/,
+          );
+          assert.equal(await db.booking.count({ where: { lodgeId: f.lodge.id } }), 0);
+        },
+      );
+      await t.test('a rejected gateway order releases the keyed hold immediately', async () => {
+        const f = await fixture(2000);
+        rejectOrder = true;
+        try {
+          await assert.rejects(
+            payments.createPrepaidHold(
+              { ...f.stay, paymentMethod: 'PARTIAL' },
+              f.user,
+              randomUUID(),
+            ),
+            /Gateway rejected/,
+          );
+          assert.equal(
+            await db.bookingLock.count({ where: { lodgeId: f.lodge.id, status: 'ACTIVE' } }),
+            0,
+          );
+        } finally {
+          rejectOrder = false;
+        }
+        const hold = await payments.createPrepaidHold(
+          { ...f.stay, paymentMethod: 'PARTIAL' },
+          f.user,
+          randomUUID(),
+        );
+        assert.equal(hold.amount, 20000);
+      });
+      await t.test(
+        'set-off reconciles less, equal, excess and disabled advances without treating lodge balances as cash',
+        async () => {
+          const { Prisma } = require('@prisma/client');
+          const {
+            outstandingCommissionPaise,
+          } = require('../src/modules/lodges/commission-payment.service.ts');
+          for (const [enabled, advance, offset, outstanding, payable] of [
+            [true, 100, 100, 100, 0],
+            [true, 200, 200, 0, 0],
+            [true, 300, 200, 0, 100],
+            [false, 200, 0, 200, 200],
+          ]) {
+            await configure({
+              partialCommissionSetOffEnabled: !enabled,
+              partialBookingAdvanceAmount: advance,
+            });
+            const f = await fixture(2000);
+            const hold = await payments.createPrepaidHold(
+              { ...f.stay, paymentMethod: 'PARTIAL' },
+              f.user,
+              randomUUID(),
+            );
+            const dto = details(hold);
+            await payments.preparePrepaidIntent(dto, f.user);
+            await configure({ partialCommissionSetOffEnabled: enabled });
+            const payment = capture(hold);
+            const booking = await payments.confirmPrepaidBooking(dto, f.user, payment);
+            await configure({ partialCommissionSetOffEnabled: !enabled });
+            const owner = await bookings.getOwnerBookingSummary(booking.id, f.owner);
+            assert.equal(owner.paymentSnapshot.commissionSetOffEnabled, enabled);
+            const expected = {
+              commissionAmount: '200.00',
+              commissionSetOff: offset.toFixed(2),
+              outstandingCommission: outstanding.toFixed(2),
+              lodgeSettlementPayable: payable.toFixed(2),
+              lodgeRevenueCollected: (advance - offset).toFixed(2),
+              netLodgeEntitlement: '1800.00',
+            };
+            assert.deepEqual(owner.partialFinance, expected);
+            const [collectible] = await db.$queryRaw(Prisma.sql`
+            SELECT ${outstandingCommissionPaise(f.lodge.id)} AS paise
+          `);
+            assert.equal(collectible.paise, outstanding * 100);
+            assert.equal(Number(owner.balanceAmount), 2000 - advance);
+            const row = (await finance.paymentMonitoring(1, 100)).bookings.find(
+              (item) => item.id === booking.id,
+            );
+            assert.deepEqual(row.partialFinance, expected);
+            assert.equal(row.reconciliationStatus, 'CONFIRMED');
+            assert.equal(row.razorpayPaymentId, payment.paymentId);
+            assert.equal(Number(row.lodgeCollected), 0);
+            await db.booking.update({
+              where: { id: booking.id },
+              data: { status: 'CHECKED_IN', checkedInAt: new Date() },
+            });
+            await bookings.collectPayAtLodge(booking.id, String(2000 - advance), f.owner);
+            const collected = await bookings.getOwnerBookingSummary(booking.id, f.owner);
+            assert.equal(
+              collected.partialFinance.lodgeRevenueCollected,
+              (2000 - offset).toFixed(2),
+            );
+            assert.equal(
+              collected.partialFinance.outstandingCommission,
+              expected.outstandingCommission,
+            );
+            if (payable > 0) {
+              await finance.createRevenueSettlement(
+                f.lodge.id,
+                {
+                  amount: payable,
+                  paymentMethod: 'CASH',
+                  idempotencyKey: randomUUID(),
+                },
+                admin.id,
+              );
+              const paid = await bookings.getOwnerBookingSummary(booking.id, f.owner);
+              assert.equal(paid.partialFinance.lodgeSettlementPayable, '0.00');
+              assert.equal(
+                paid.partialFinance.outstandingCommission,
+                expected.outstandingCommission,
+              );
+            }
+          }
         },
       );
       await t.test(

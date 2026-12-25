@@ -106,11 +106,7 @@ export function useRoomAvailability(input: RoomAvailabilityInput): RoomAvailabil
 }
 
 /** The server answers 409 Conflict when a room can't be held or booked. */
-export function isRoomFullError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('details' in error)) return false;
-  const { details } = error as { details?: { statusCode?: number } };
-  return details?.statusCode === 409;
-}
+export { isRoomFullError } from '../v2/core/booking';
 
 function toDateOnly(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

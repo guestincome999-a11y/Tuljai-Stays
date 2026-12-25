@@ -21,14 +21,15 @@ import { allocateCommissionFIFO } from './commission-allocation';
 import { LodgeCommissionFinanceService } from './commission-finance.service';
 import { LodgeAccessService } from './lodge-access.service';
 
-// Online commission is collected through revenue offsets, never charged again at checkout.
-export const onlineCommission = Prisma.sql`EXISTS (SELECT 1 FROM payment_collections pc
-  WHERE pc.booking_id=b.id AND pc.method='ONLINE' AND pc.status='PAID')`;
-export const offlineCommission = Prisma.sql`(b.payment_status::text='PAY_AT_LODGE' OR EXISTS (
-  SELECT 1 FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.method<>'ONLINE' AND pc.status='PAID'))
-  AND NOT (${onlineCommission})`;
-export const dueCommission = Prisma.sql`GREATEST(l.commission_amount - COALESCE((SELECT SUM(a.amount)
-  FROM lodge_commission_settlement_allocations a WHERE a.ledger_id=l.id),0),0)`;
+// New partial bookings collect only the outstanding commission separately.
+export const offlineCommission = Prisma.sql`(
+  EXISTS (SELECT 1 FROM lodge_booking_financials f WHERE f.booking_id=b.id AND f.separate_partial_commission)
+  OR ((b.payment_status::text='PAY_AT_LODGE' OR EXISTS (
+    SELECT 1 FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.method<>'ONLINE' AND pc.status='PAID'))
+    AND NOT EXISTS (SELECT 1 FROM payment_collections pc WHERE pc.booking_id=b.id AND pc.method='ONLINE' AND pc.status='PAID'))
+)`;
+export const dueCommission = Prisma.sql`COALESCE((SELECT f.pending_paise/100.0
+  FROM lodge_booking_financials f WHERE f.booking_id=l.booking_id),0)`;
 
 export const outstandingCommissionPaise = (
   lodgeId: string | Prisma.Sql,
@@ -74,7 +75,6 @@ export class CommissionPaymentService {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${lodgeId}`}::text,0))::text`;
     await tx.$queryRaw`SELECT b.id FROM bookings b JOIN lodge_commission_ledger l ON l.booking_id=b.id
       WHERE l.lodge_id=${lodgeId}::uuid ORDER BY b.id FOR UPDATE OF b`;
-
   }
 
   public async create(

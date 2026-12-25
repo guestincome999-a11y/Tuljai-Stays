@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-/** Finish durable preparation while the guest reviews. Never put network work
- * between an enabled Pay button and opening the native checkout. */
+/** Prepare an order while the guest reviews and invalidate stale results when inputs change. */
 export function useReadyPayment<T>(key: string | null, prepare: () => Promise<T>) {
   const prepareRef = useRef(prepare);
   prepareRef.current = prepare;

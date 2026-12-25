@@ -24,6 +24,7 @@ import type {
 } from '@tuljai/types';
 
 import { AuditLogService } from '../../shared/audit/audit-log.service';
+import { partialBookingFinance } from '../bookings/partial-booking-finance';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
 
@@ -77,10 +78,17 @@ export class LodgeCommissionFinanceService {
         const bookings = await tx.$queryRaw<PaymentMonitoring['bookings']>`${base}
         SELECT p.id,booking_code AS "bookingCode",lodge_name AS "lodgeName",mode AS "paymentMode",COALESCE(total_amount,0)::text AS "totalAmount",
           online::text AS "onlineReceived", due::text AS "remainingAtLodge",offline::text AS "lodgeCollected",collected_at::text AS "collectionTimestamp",
-          a.actor_user_id AS "collectionOwnerId", a.metadata->>'collectorName' AS "collectionOwnerName",status::text,payment_status::text AS "paymentStatus",
+          a.actor_user_id AS "collectionOwnerId", a.metadata->>'collectorName' AS "collectionOwnerName",p.status::text,p.payment_status::text AS "paymentStatus",
           refunded::text AS "refundedAmount",refund_status AS "refundStatus",retained::text AS "retainedAdvance",
+          CASE WHEN p.mode='PARTIAL' AND f.booking_id IS NOT NULL THEN ${partialBookingFinance} END AS "partialFinance",
+          i.provider_order_id AS "razorpayOrderId",i.provider_payment_id AS "razorpayPaymentId",i.status::text AS "reconciliationStatus",
           CASE WHEN retained>0 THEN 'Finance review required: lodge entitlement and commission remain unallocated' END AS "allocationStatus"
-        FROM payments p LEFT JOIN LATERAL (SELECT actor_user_id,metadata FROM audit_logs WHERE entity_id=p.id AND action='PAY_AT_LODGE_COLLECTED' ORDER BY created_at DESC LIMIT 1) a ON true
+        FROM payments p LEFT JOIN lodge_booking_financials f ON f.booking_id=p.id
+        LEFT JOIN LATERAL (
+          SELECT provider_order_id,provider_payment_id,status FROM payment_intents
+          WHERE booking_id=p.id ORDER BY created_at DESC LIMIT 1
+        ) i ON true
+        LEFT JOIN LATERAL (SELECT actor_user_id,metadata FROM audit_logs WHERE entity_id=p.id AND action='PAY_AT_LODGE_COLLECTED' ORDER BY created_at DESC LIMIT 1) a ON true
         ORDER BY p.created_at DESC,p.id LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
         const [count] = await tx.$queryRaw<
           { total: number }[]
@@ -343,8 +351,8 @@ export class LodgeCommissionFinanceService {
           (f.generated_paise/100.0)::numeric(14,2)::text AS generated,
           (f.eligible_generated_paise/100.0)::numeric(14,2)::text AS "eligibleGenerated",
           (CASE WHEN f.eligible THEN (f.online_paise+f.offline_paise-f.refund_paise)/100.0 ELSE 0 END)::numeric(14,2)::text AS "eligibleReceived",
-          (CASE WHEN f.gross_paise=0 THEN GREATEST(f.online_paise-f.refund_paise,0) ELSE 0 END/100.0)::numeric(14,2)::text AS held,
-          ((f.deducted_paise-f.offset_paise)/100.0)::numeric(14,2)::text AS "commissionPaidSeparately",
+          (CASE WHEN NOT f.eligible THEN GREATEST(f.online_paise-f.refund_paise,0) ELSE 0 END/100.0)::numeric(14,2)::text AS held,
+          ((f.deducted_paise-f.offset_paise-f.partial_set_off_paise)/100.0)::numeric(14,2)::text AS "commissionPaidSeparately",
           l.commission_type AS "commissionType",l.commission_rate_percent::text AS "commissionRate",l.commission_fixed_amount::text AS "commissionFixed",
           (f.commission_paise/100.0)::numeric(14,2)::text AS commission,
           (f.deducted_paise/100.0)::numeric(14,2)::text AS deducted,
@@ -353,7 +361,8 @@ export class LodgeCommissionFinanceService {
           (f.reversal_paise/100.0)::numeric(14,2)::text AS reversals,
           (f.settled_paise/100.0)::numeric(14,2)::text AS settled,
           (f.payable_paise/100.0)::numeric(14,2)::text AS payable,
-          CASE WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED' WHEN f.gross_paise=0 AND f.online_paise>f.refund_paise THEN 'HELD_FOR_REVIEW'
+          CASE WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED' WHEN NOT f.eligible AND f.online_paise>f.refund_paise THEN 'HELD_FOR_REVIEW'
+            WHEN f.partial_set_off_paise>0 AND f.payable_paise=0 THEN 'SETTLED'
             WHEN f.settled_paise>0 AND f.payable_paise>0 THEN 'PARTIALLY_SETTLED' WHEN f.settled_paise>0 THEN 'SETTLED' ELSE 'UNSETTLED' END AS "settlementStatus",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'reference',s.reference,'amountPaise',a.amount_paise::text,'settledAt',s.settled_at) ORDER BY s.settled_at)
             FROM lodge_revenue_settlement_allocations a JOIN active_lodge_revenue_settlements s ON s.id=a.settlement_id WHERE a.booking_id=b.id),'[]') AS "settlementReferences",
@@ -637,9 +646,10 @@ export class LodgeCommissionFinanceService {
             l.commission_rate_percent::text AS "commissionRatePercent",
             l.commission_fixed_amount::text AS "commissionFixedAmount",
             l.commission_amount::text AS "commissionAmount",
-            COALESCE(a.allocated_amount, 0)::text AS "allocatedAmount",
-            GREATEST(l.commission_amount - COALESCE(a.allocated_amount, 0), 0)::text AS "outstandingAmount",
-            l.status,
+            (f.deducted_paise/100.0)::numeric(14,2)::text AS "allocatedAmount",
+            (f.pending_paise/100.0)::numeric(14,2)::text AS "outstandingAmount",
+            CASE WHEN l.status='OUTSTANDING' AND f.partial_set_off_paise>0 AND f.pending_paise=0
+              THEN 'SETTLED' ELSE l.status END AS status,
             l.eligible_at::text AS "eligibleAt",
             l.settled_at::text AS "settledAt",
             l.voided_at::text AS "voidedAt",
@@ -649,11 +659,6 @@ export class LodgeCommissionFinanceService {
           FROM lodge_commission_ledger l
           INNER JOIN bookings b ON b.id = l.booking_id
           INNER JOIN lodge_booking_financials f ON f.booking_id = b.id
-          LEFT JOIN (
-            SELECT ledger_id, SUM(amount) AS allocated_amount
-            FROM lodge_commission_settlement_allocations
-            GROUP BY ledger_id
-          ) a ON a.ledger_id = l.id
           WHERE l.lodge_id = ${lodgeId}::uuid
           ORDER BY l.created_at DESC
         `),
@@ -781,10 +786,12 @@ export class LodgeCommissionFinanceService {
     );
     const [offset] = await tx.$queryRaw<
       { amount: string }[]
-    >`SELECT COALESCE(SUM(commission_deducted),0)::text AS amount FROM active_lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid`;
+    >`SELECT (COALESCE(SUM(commission_deducted),0)+COALESCE((
+  SELECT SUM(partial_set_off_paise)/100.0 FROM lodge_booking_financials WHERE lodge_id=${lodgeId}::uuid
+),0))::text AS amount FROM active_lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid`;
     const [onlinePending] = await tx.$queryRaw<{ amount: string }[]>`
       SELECT (COALESCE(SUM(pending_paise),0)/100.0)::numeric(16,2)::text AS amount FROM lodge_booking_financials
-      WHERE lodge_id=${lodgeId}::uuid AND gross_paise>0`;
+      WHERE lodge_id=${lodgeId}::uuid AND gross_paise>0 AND NOT separate_partial_commission`;
     return {
       onlinePayments: summary.gross,
       commissionToDeduct: onlinePending!.amount,
@@ -861,13 +868,11 @@ export class LodgeCommissionFinanceService {
         );
 
       const commission = await tx.$queryRaw<Array<{ id: string; due: string }>>`
-        SELECT l.id, GREATEST(l.commission_amount - COALESCE((
-          SELECT SUM(a.amount) FROM lodge_commission_settlement_allocations a WHERE a.ledger_id = l.id
-        ), 0), 0)::text AS due
-        FROM lodge_commission_ledger l JOIN bookings b ON b.id = l.booking_id
-        WHERE l.lodge_id = ${lodgeId}::uuid AND l.status = 'OUTSTANDING' AND b.deleted_at IS NULL
-          AND public.tuljai_commission_is_eligible(b.status::text, b.payment_status::text)
-          AND EXISTS (SELECT 1 FROM payment_collections pc WHERE pc.booking_id = b.id AND pc.method = 'ONLINE' AND pc.status = 'PAID')
+        SELECT l.id, (f.pending_paise/100.0)::numeric(14,2)::text AS due
+        FROM lodge_commission_ledger l JOIN lodge_booking_financials f ON f.booking_id=l.booking_id
+        WHERE l.lodge_id = ${lodgeId}::uuid AND l.status = 'OUTSTANDING'
+          AND f.eligible AND f.gross_paise>0 AND NOT f.separate_partial_commission
+          AND f.pending_paise>0
         ORDER BY l.eligible_at, l.id FOR UPDATE OF l`;
       const deductedPaise = commission.reduce((sum, row) => sum + paise(row.due), 0n);
       const deducted = rupees(deductedPaise);
@@ -1000,12 +1005,12 @@ export class LodgeCommissionFinanceService {
         SELECT
           l.id,
           l.commission_amount::text AS "commissionAmount",
-          COALESCE((SELECT SUM(a.amount) FROM lodge_commission_settlement_allocations a WHERE a.ledger_id = l.id), 0)::text AS allocated
-        FROM lodge_commission_ledger l
+          (f.deducted_paise/100.0)::numeric(14,2)::text AS allocated
+        FROM lodge_commission_ledger l JOIN lodge_booking_financials f ON f.booking_id=l.booking_id
         WHERE l.lodge_id = ${lodgeId}::uuid AND l.status = 'OUTSTANDING'
-          AND EXISTS (SELECT 1 FROM bookings b WHERE b.id=l.booking_id AND b.deleted_at IS NULL AND public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text))
+          AND f.eligible AND f.pending_paise>0
         ORDER BY l.eligible_at ASC, l.created_at ASC
-        FOR UPDATE
+        FOR UPDATE OF l
       `);
 
       const totalOutstanding = outstanding.reduce(
@@ -1086,8 +1091,12 @@ export class LodgeCommissionFinanceService {
         throw new BadRequestException(
           'Reconcile the reserved gateway payment before adjusting this commission.',
         );
-      const [row] = await tx.$queryRaw<{ lodgeId: string; status: string; allocated: string }[]>`
-        SELECT l.lodge_id AS "lodgeId",l.status,COALESCE((SELECT SUM(amount) FROM lodge_commission_settlement_allocations WHERE ledger_id=l.id),0)::text AS allocated
+      const [row] = await tx.$queryRaw<
+        { lodgeId: string; status: string; allocated: string; setOff: string }[]
+      >`
+        SELECT l.lodge_id AS "lodgeId",l.status,
+          COALESCE((SELECT SUM(amount) FROM lodge_commission_settlement_allocations WHERE ledger_id=l.id),0)::text AS allocated,
+          COALESCE((SELECT f.partial_set_off_paise/100.0 FROM lodge_booking_financials f WHERE f.booking_id=l.booking_id),0)::text AS "setOff"
         FROM lodge_commission_ledger l WHERE l.id=${ledgerId}::uuid FOR UPDATE OF l`;
       if (!row) throw new NotFoundException('Commission transaction not found.');
       changedLodge = row.lodgeId;
@@ -1095,7 +1104,7 @@ export class LodgeCommissionFinanceService {
         throw new BadRequestException('This commission transaction is already voided.');
       if (row.status === 'SETTLED')
         throw new BadRequestException('A settled commission cannot be voided.');
-      if (paise(row.allocated) > 0n)
+      if (paise(row.allocated) > 0n || paise(row.setOff) > 0n)
         throw new BadRequestException(
           'Settlement payments are already applied to this commission, so it cannot be voided.',
         );

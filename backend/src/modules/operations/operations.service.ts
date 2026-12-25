@@ -429,18 +429,12 @@ export class OperationsService {
             Array<{ commissionPayable: string; totalIncome: string }>
           >(Prisma.sql`
             SELECT
-              COALESCE(SUM(COALESCE(b.total_amount, 0)), 0)::text AS "totalIncome",
-              COALESCE(SUM(GREATEST(l.commission_amount - COALESCE(a.allocated_amount, 0), 0)), 0)::text AS "commissionPayable"
-            FROM lodge_commission_ledger l
-            INNER JOIN bookings b ON b.id = l.booking_id
-            LEFT JOIN (
-              SELECT ledger_id, SUM(amount) AS allocated_amount
-              FROM lodge_commission_settlement_allocations
-              GROUP BY ledger_id
-            ) a ON a.ledger_id = l.id
-            WHERE l.lodge_id IN (${Prisma.join(lodgeIds.map((id) => Prisma.sql`${id}::uuid`))})
-              AND l.status <> 'VOIDED'
-              AND b.deleted_at IS NULL AND public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text)
+              (COALESCE(SUM(GREATEST(f.online_paise-f.refund_paise-f.partial_set_off_paise,0)
+                +f.offline_paise),0)/100.0)::numeric(16,2)::text AS "totalIncome",
+              (COALESCE(SUM(f.pending_paise),0)/100.0)::numeric(16,2)::text AS "commissionPayable"
+            FROM lodge_booking_financials f
+            WHERE f.lodge_id IN (${Prisma.join(lodgeIds.map((id) => Prisma.sql`${id}::uuid`))})
+              AND f.eligible
           `),
       this.prisma.review.aggregate({
         _avg: { rating: true },

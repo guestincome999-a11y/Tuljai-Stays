@@ -305,6 +305,8 @@ export class SettingsService {
         fullOnlineEnabled: dto.fullOnlineEnabled,
         payAtLodgeEnabled: dto.payAtLodgeEnabled,
         partialBookingEnabled: dto.partialBookingEnabled,
+        partialCommissionSetOffEnabled:
+          dto.partialCommissionSetOffEnabled ?? previous.partialCommissionSetOffEnabled ?? false,
         partialBookingAdvanceAmount: dto.partialBookingAdvanceAmount,
         partialBookingNonRefundable: true,
         paymentPolicyText: dto.paymentPolicyText.trim(),

@@ -54,9 +54,20 @@ export interface IdProofFile {
 
 /** A 409 from the backend means the last room was taken while the guest was deciding. */
 export function isRoomFullError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('details' in error)) return false;
-  const { details } = error as { details?: { statusCode?: number } };
-  return details?.statusCode === 409;
+  if (!(error instanceof Error)) return false;
+  return /^(Room type is (not available for the selected dates|no longer available)|No physical room is available for this booking)$/i.test(
+    error.message,
+  );
+}
+
+export function isRejectedHold(error: unknown): boolean {
+  // Keep the same idempotency key across unknown gateway responses.
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'details' in error &&
+    (error.details as { statusCode?: number } | null)?.statusCode === 400
+  );
 }
 
 export function fetchAvailability(stay: StayRequest): Promise<AvailabilityResponse> {

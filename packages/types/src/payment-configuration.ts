@@ -4,6 +4,7 @@ export interface PaymentConfiguration {
   fullOnlineEnabled: boolean;
   payAtLodgeEnabled: boolean;
   partialBookingEnabled: boolean;
+  partialCommissionSetOffEnabled?: boolean;
   partialBookingAdvanceAmount: number;
   partialBookingNonRefundable: true;
   paymentPolicyText: string;
@@ -20,6 +21,7 @@ export interface BookingPaymentSnapshot {
   totalAmount: number;
   onlineAmount: number;
   lodgeAmount: number;
+  commissionSetOffEnabled?: boolean;
   policySource?: 'TERMS_AND_CONDITIONS';
   /** Only older clients collected an explicit checkbox response. */
   policyAcceptedAt?: string;

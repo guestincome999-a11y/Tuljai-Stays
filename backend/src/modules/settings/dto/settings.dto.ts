@@ -16,6 +16,7 @@ export class UpdatePaymentConfigurationDto {
   @IsBoolean() fullOnlineEnabled!: boolean;
   @IsBoolean() payAtLodgeEnabled!: boolean;
   @IsBoolean() partialBookingEnabled!: boolean;
+  @IsOptional() @IsBoolean() partialCommissionSetOffEnabled?: boolean;
   @Equals(true) partialBookingNonRefundable!: true;
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)

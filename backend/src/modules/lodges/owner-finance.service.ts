@@ -147,7 +147,7 @@ export class OwnerFinanceService {
       summaryOnly ? Promise.resolve({ items: [], totalItems: 0 }) : this.ownerPayments(lodgeId, user),
     ]);
     const details: OwnerFinancePage = report;
-    // Keep the existing gateway checkout limited to lodge-collected commission.
+    // Checkout also collects the separately payable portion of new partial bookings.
     // Pending includes online commission awaiting a revenue deduction as well.
     return {
       ...details,

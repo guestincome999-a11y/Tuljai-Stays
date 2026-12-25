@@ -12,6 +12,7 @@ import { useConnectivity } from '../../../connectivity/connectivity-context';
 import { radius, spacing } from '../../../owner-ui/theme';
 import { useRealtime } from '../../../realtime/realtime-provider';
 import { getCachedScanBooking, getOwnerBooking } from '../../bookings/api/owner-bookings-api';
+import { PartialBookingAmounts } from '../../bookings/components/PartialBookingAmounts';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { collectPayAtLodge } from '../api/checkin-api';
 import { useCheckinSync } from '../CheckinSyncProvider';
@@ -294,7 +295,10 @@ export function CameraQrScannerScreen() {
               {outcome.qr ? (
                 <>
                   {booking ? (
-                    <PaymentGuidanceBanner booking={booking} />
+                    <>
+                      <PaymentGuidanceBanner booking={booking} />
+                      <PartialBookingAmounts booking={booking} />
+                    </>
                   ) : (
                     <Text variant="bodyMedium">
                       {isOffline

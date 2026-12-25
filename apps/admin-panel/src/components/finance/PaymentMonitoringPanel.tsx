@@ -77,6 +77,8 @@ export function PaymentMonitoringPanel() {
                     'Online received',
                     'Remaining at lodge',
                     'Lodge collection',
+                    'Commission / Settlement',
+                    'Razorpay',
                     'Cancellation / Refund',
                   ].map((label) => (
                     <th key={label}>{label}</th>
@@ -107,6 +109,41 @@ export function PaymentMonitoringPanel() {
                         : 'Pending'}
                       <br />
                       {booking.collectionOwnerName ?? booking.collectionOwnerId}
+                    </td>
+                    <td>
+                      {booking.partialFinance ? (
+                        <>
+                          Commission {money(booking.partialFinance.commissionAmount)}
+                          <br />
+                          Set off {money(booking.partialFinance.commissionSetOff)}
+                          <br />
+                          Commission outstanding{' '}
+                          {money(booking.partialFinance.outstandingCommission)}
+                          <br />
+                          Lodge settlement payable{' '}
+                          {money(booking.partialFinance.lodgeSettlementPayable)}
+                          <br />
+                          Lodge revenue collected{' '}
+                          {money(booking.partialFinance.lodgeRevenueCollected)}
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td>
+                      {booking.reconciliationStatus ?? '—'}
+                      {booking.razorpayOrderId ? (
+                        <>
+                          <br />
+                          {booking.razorpayOrderId}
+                        </>
+                      ) : null}
+                      {booking.razorpayPaymentId ? (
+                        <>
+                          <br />
+                          {booking.razorpayPaymentId}
+                        </>
+                      ) : null}
                     </td>
                     <td>
                       {booking.status}

@@ -652,7 +652,7 @@ export function OwnerFinanceScreen({
                   have booking allocations.
                 </Text>
                 <Text style={s.notice}>
-                  Commission is deducted from your booking revenue and settled to you.
+                  This shows verified lodge settlements and the remaining amount payable to your lodge.
                 </Text>
                 <Text>
                   Owner payments to Tuljai Stays are shown separately in Commission Payment History.
@@ -774,7 +774,7 @@ export function OwnerFinanceScreen({
                 ) : null}
                 {data ? (
                   <Text style={s.muted}>
-                    Eligible booking revenue · Booked dates in IST. Online received{' '}
+                    Eligible booking value · Booked dates in IST. Online received{' '}
                     <Text style={s.received}>{receivedAmount(data.summary.onlineReceived)}</Text> ·
                     Lodge collections{' '}
                     <Text style={s.received}>{receivedAmount(data.summary.offlineReceived)}</Text>.

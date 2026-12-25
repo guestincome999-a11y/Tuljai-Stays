@@ -253,7 +253,7 @@ export class PaymentsService {
       return await this.createPrepaidOrder(lock.lockCode, user, dto.paymentMethod ?? 'ONLINE');
     } catch (error) {
       // Preserve a keyed hold after an unknown gateway result so a retry can recover its order.
-      if (!idempotencyKey)
+      if (!idempotencyKey || error instanceof BadRequestException)
         await this.bookingLocksService.releaseLock(lock.lockCode, user).catch(() => undefined);
       throw error;
     } finally {

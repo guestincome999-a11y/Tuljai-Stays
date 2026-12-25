@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { newCheckoutAttemptKey } from '../../features/bookings/checkout-attempt';
 
-import { holdPrepaidRoom, isRoomFullError, releasePrepaidHold } from './booking';
+import { holdPrepaidRoom, isRejectedHold, isRoomFullError, releasePrepaidHold } from './booking';
 import type { PrepaidOrder, StayRequest } from './booking';
 
 // The server keeps a hold for 15 minutes once its order is attached. Swap in a fresh one well
@@ -66,7 +66,7 @@ export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: Stay
       }
       const attemptKey = attemptRef.current.key;
 
-      const release = current ? releaseHeld(current.promise) : Promise.resolve();
+      const release = current ? releaseHeld(current.promise) : pendingReleaseRef.current;
       pendingReleaseRef.current = release;
       const promise = (async (): Promise<PreparedHold> => {
         await release;
@@ -74,8 +74,10 @@ export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: Stay
         return { lockCode: prepared.lockCode, order: prepared, preparedAt: Date.now() };
       })();
       heldRef.current = { promise, signature };
-      promise.catch(() => {
+      promise.catch((cause: unknown) => {
         if (heldRef.current?.promise === promise) heldRef.current = null;
+        if (attemptRef.current?.key === attemptKey && isRejectedHold(cause))
+          attemptRef.current = null;
       });
       return promise;
     },
@@ -152,10 +154,12 @@ export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: Stay
 
   /** Resolves instantly when the hold is ready; prepares (or refreshes a stale) one otherwise. */
   const ensureReady = useCallback(async (): Promise<PreparedHold> => {
-    let prepared = await prepare();
-    if (Date.now() - prepared.preparedAt > REFRESH_AFTER_MS) prepared = await prepare(true);
-    return prepared;
-  }, [prepare]);
+    const current = await prepare();
+    if (Date.now() - current.preparedAt <= REFRESH_AFTER_MS) return current;
+    const fresh = await prepare(true);
+    setOrder({ signature, order: fresh.order });
+    return fresh;
+  }, [prepare, signature]);
 
   return {
     /** Call right before opening the payment sheet so the hold is never swapped mid-payment. */
@@ -164,6 +168,7 @@ export function usePrepaidHold({ enabled, stay }: { enabled: boolean; stay: Stay
     },
     /** Replace an order that the server authoritatively expired as unpaid. */
     refresh: () => prepare(true),
+    retry: () => setRefreshTick((tick) => tick + 1),
     /** Call when the sheet was dismissed: the hold is still good for another attempt. */
     cancelPayment: () => {
       paymentStartedRef.current = false;

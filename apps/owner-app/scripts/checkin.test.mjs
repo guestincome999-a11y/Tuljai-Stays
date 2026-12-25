@@ -480,6 +480,7 @@ function scannerHarness(f, options = {}) {
           return options.getBooking ? options.getBooking(id) : response.booking;
         },
       },
+      '../../bookings/components/PartialBookingAmounts': { PartialBookingAmounts: () => null },
       '../api/checkin-api': {
         collectPayAtLodge: async (...args) => {
           collectionRequests++;

@@ -16,6 +16,7 @@ import { FormErrorBanner } from '../../../components/FormErrorBanner';
 import { radius, spacing } from '../../../owner-ui/theme';
 import { collectPayAtLodge } from '../../checkin/api/checkin-api';
 import { listGuestRegisters } from '../../checkin/api/checkin-api';
+import { PartialBookingAmounts } from '../components/PartialBookingAmounts';
 import { RejectBookingModal } from '../components/RejectBookingModal';
 import { useOwnerBookingDetail } from '../hooks/useOwnerBookingDetail';
 import { useOwnerBookingActions } from '../hooks/useOwnerBookings';
@@ -173,17 +174,16 @@ export function OwnerBookingDetailScreen() {
                   : 'Partially paid'
                 : getPaymentLabel(booking.paymentStatus)}
             </Text>
-            {booking.totalAmount && Number.isFinite(totalAmount) ? (
+            {booking.paymentSnapshot?.mode !== 'PARTIAL' &&
+            booking.totalAmount &&
+            Number.isFinite(totalAmount) ? (
               <Text variant="bodyMedium">
                 Total: Rs. {totalAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
               </Text>
             ) : null}
             {booking.paymentSnapshot?.mode === 'PARTIAL' ? (
               <View>
-                <Text variant="titleMedium">PAYMENT DETAILS</Text>
-                <Text>
-                  Advance paid online: ₹{Number(booking.advanceAmount ?? 0).toLocaleString('en-IN')}
-                </Text>
+                <PartialBookingAmounts booking={booking} />
                 <Text variant="titleLarge">
                   REMAINING AMOUNT TO COLLECT: ₹
                   {Number(booking.balanceAmount ?? 0).toLocaleString('en-IN')}

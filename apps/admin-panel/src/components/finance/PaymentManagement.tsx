@@ -80,6 +80,7 @@ export function PaymentManagement() {
           fullOnlineEnabled: draft.fullOnlineEnabled,
           payAtLodgeEnabled: draft.payAtLodgeEnabled,
           partialBookingEnabled: draft.partialBookingEnabled,
+          partialCommissionSetOffEnabled: draft.partialCommissionSetOffEnabled === true,
           partialBookingAdvanceAmount: draft.partialBookingAdvanceAmount,
           partialBookingNonRefundable: true,
           paymentPolicyText: draft.paymentPolicyText,
@@ -203,6 +204,32 @@ export function PaymentManagement() {
               server-calculated booking total.
             </small>
           </label>
+          <div className={styles.modeHeader}>
+            <span>Set off partial payment against TJS commission</span>
+            <button
+              type="button"
+              role="switch"
+              className={styles.switch}
+              aria-label="Set off partial payment against TJS commission"
+              aria-describedby="partial-commission-help"
+              data-enabled={draft.partialCommissionSetOffEnabled === true}
+              aria-checked={draft.partialCommissionSetOffEnabled === true}
+              disabled={!canManage || saving || loading}
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  partialCommissionSetOffEnabled: !draft.partialCommissionSetOffEnabled,
+                })
+              }
+            >
+              <span className={styles.switchThumb} />
+            </button>
+          </div>
+          <p id="partial-commission-help">
+            When enabled, the online partial payment is allocated to Tuljai Stays commission. The
+            amount collected at the lodge is recorded as lodge revenue. Any remaining commission is
+            payable by the lodge to TJS.
+          </p>
           <label>
             <input type="checkbox" checked readOnly disabled /> Non-refundable advance policy —
             mandatory for voluntary pilgrim cancellations

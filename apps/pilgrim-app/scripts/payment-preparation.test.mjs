@@ -6,6 +6,36 @@ import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
+test('payment conflicts never masquerade as lack of rooms', () => {
+  const source = readFileSync(new URL('../src/v2/core/booking.ts', import.meta.url), 'utf8');
+  const exports = {};
+  vm.runInNewContext(
+    ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    { exports, Error, require: () => ({}) },
+  );
+  const conflict = (message) => Object.assign(new Error(message), { details: { statusCode: 409 } });
+  assert.equal(
+    exports.isRoomFullError(conflict('Room type is not available for the selected dates')),
+    true,
+  );
+  assert.equal(exports.isRoomFullError(conflict('Room type is no longer available')), true);
+  assert.equal(
+    exports.isRoomFullError(
+      conflict('Your payment is still being verified. Please do not make another payment.'),
+    ),
+    false,
+  );
+  assert.equal(
+    exports.isRoomFullError(
+      conflict('Gateway order amount or currency does not match this attempt'),
+    ),
+    false,
+  );
+  assert.equal(exports.isRoomFullError(conflict('Payment mode changed; create a new hold')), false);
+});
+
 function harness() {
   let index = 0,
     key = null,

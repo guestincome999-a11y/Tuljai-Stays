@@ -4,6 +4,8 @@ import type { Booking } from '@tuljai/types';
 
 import { paymentSnapshot } from '../settings/payment-configuration';
 
+import { partialBookingFinance } from './partial-booking-finance';
+
 export async function withCashCollection<T extends Booking>(
   db: PrismaClient,
   booking: T,
@@ -17,8 +19,15 @@ export async function withCashCollection<T extends Booking>(
   `;
   const row = rows[0];
   const total = new Prisma.Decimal(terms?.lodgeAmount ?? booking.totalAmount ?? 0);
+  const [finance] =
+    terms?.mode === 'PARTIAL'
+      ? await db.$queryRaw<Array<{ breakdown: Booking['partialFinance'] }>>`
+      SELECT ${partialBookingFinance} AS breakdown FROM lodge_booking_financials f
+      WHERE f.booking_id=${booking.id}::uuid`
+      : [];
   return {
     ...booking,
+    ...(finance ? { partialFinance: finance.breakdown } : {}),
     payAtLodgeCollectedAt:
       row?.paidAt && total.gt(0) && new Prisma.Decimal(row.amount).gte(total)
         ? row.paidAt.toISOString()

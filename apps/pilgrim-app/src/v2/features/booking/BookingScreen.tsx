@@ -20,6 +20,7 @@ import type { GuestBookingDetails, StayRequest } from '../../core/booking';
 import {
   bookPayAtLodge,
   fetchAvailability,
+  isRoomFullError,
   confirmPrepaidBooking,
   preparePrepaidIntent,
 } from '../../core/booking';
@@ -158,7 +159,10 @@ export function BookingScreen({
   });
 
   const selectedCount = room ? counts[room.id] : undefined;
-  const roomFull = hold.roomFull || selectedCount === 0 || roomTakenWhileBooking;
+  const roomFull =
+    hold.roomFull ||
+    (!hold.order && hold.status !== 'preparing' && selectedCount === 0) ||
+    roomTakenWhileBooking;
   const priceQuote = useStayPrice(stay, fetchAvailability);
   const estimate = priceQuote.amount ?? (room ? Number(room.basePrice) * nights : 0);
   // Once the hold exists, the order amount (in paise) is the exact figure Razorpay will charge.
@@ -346,9 +350,8 @@ export function BookingScreen({
     async () => {
       const prepared = await hold.ensureReady();
       if (!reviewDetails || !session.user?.id) throw new Error('Check guest details');
-      await preparePrepaidIntent(prepared.lockCode, reviewDetails);
-      await rememberPendingPayment(session.user.id, prepared.order.orderId);
-      hold.beginPayment();
+      if (prepared.order.orderId !== hold.order?.orderId)
+        throw new Error('Payment order refreshed. Check the latest price.');
       return { prepared, details: reviewDetails };
     },
   );
@@ -445,8 +448,16 @@ export function BookingScreen({
         const ready = readyPayment.ready;
         if (!ready) return;
         const { prepared } = ready;
-        referenceRef.current = prepared.order.referenceNumber ?? null;
+        if (!session.user?.id) return;
         hold.beginPayment();
+        try {
+          await preparePrepaidIntent(prepared.lockCode, ready.details);
+        } catch (cause) {
+          hold.cancelPayment();
+          throw cause;
+        }
+        await rememberPendingPayment(session.user.id, prepared.order.orderId);
+        referenceRef.current = prepared.order.referenceNumber ?? null;
         activeOrder.current = prepared.order.orderId;
         paymentTiming('payment_initiated', prepared.order.orderId);
         resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
@@ -479,12 +490,9 @@ export function BookingScreen({
         resolution.check(orderId, reference);
         return;
       }
-      if (captured === null && typeof cause === 'object' && cause !== null && 'details' in cause) {
-        const status = (cause as { details?: { statusCode?: number } }).details?.statusCode;
-        if (status === 409) {
-          setRoomTakenWhileBooking(true);
-          return;
-        }
+      if (captured === null && isRoomFullError(cause)) {
+        setRoomTakenWhileBooking(true);
+        return;
       }
       setFailure(cause instanceof Error ? cause.message : t(detailStrings.tryAgain));
       setPaymentReference(captured);
@@ -613,6 +621,7 @@ export function BookingScreen({
     >
       {header}
       <ScrollView
+        pointerEvents={submitting ? 'none' : 'auto'}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 140 }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -894,7 +903,7 @@ export function BookingScreen({
             (method !== 'PAY_AT_LODGE' && !readyPayment.ready)
           }
           label={
-            method !== 'PAY_AT_LODGE' && !readyPayment.ready
+            method !== 'PAY_AT_LODGE' && !readyPayment.ready && !hold.error && !readyPayment.error
               ? 'Preparing secure checkout…'
               : method === 'PAY_AT_LODGE'
                 ? t(bookingStrings.sendRequest)
@@ -904,8 +913,11 @@ export function BookingScreen({
           style={styles.cta}
           onPress={() => void submit()}
         />
-        {method !== 'PAY_AT_LODGE' && readyPayment.error ? (
-          <Button label={`${readyPayment.error} · Retry`} onPress={readyPayment.retry} />
+        {method !== 'PAY_AT_LODGE' && (hold.error || readyPayment.error) ? (
+          <Button
+            label={`${hold.error ?? readyPayment.error} · Retry`}
+            onPress={hold.error ? hold.retry : readyPayment.retry}
+          />
         ) : null}
       </View>
 

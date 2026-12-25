@@ -1,3 +1,12 @@
+export interface PartialBookingFinance {
+  commissionAmount: string;
+  commissionSetOff: string;
+  outstandingCommission: string;
+  lodgeRevenueCollected: string;
+  lodgeSettlementPayable: string;
+  netLodgeEntitlement: string;
+}
+
 export interface PaymentMonitoring {
   totals: {
     fullOnlineCollections: string;
@@ -26,6 +35,10 @@ export interface PaymentMonitoring {
     refundStatus: string | null;
     retainedAdvance: string;
     allocationStatus: string | null;
+    partialFinance?: PartialBookingFinance | null;
+    razorpayOrderId?: string | null;
+    razorpayPaymentId?: string | null;
+    reconciliationStatus?: string | null;
   }>;
   page: number;
   totalItems: number;

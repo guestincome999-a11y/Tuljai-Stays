@@ -126,7 +126,12 @@ test('all three switches stay visible and editable if audit history fails', asyn
   const switches = h.render().filter((node) => node.props?.role === 'switch');
   assert.deepEqual(
     switches.map((node) => node.props['aria-label']),
-    ['Full Online Payment', 'Pay at Lodge', 'Partial Booking Payment'],
+    [
+      'Full Online Payment',
+      'Pay at Lodge',
+      'Partial Booking Payment',
+      'Set off partial payment against TJS commission',
+    ],
   );
   assert.ok(switches.every((node) => node.props.disabled === false));
   assert.ok(
@@ -188,7 +193,13 @@ test('partial switch changes independently and saves the backend configuration v
     .find((node) => node.props?.['aria-label'] === 'Partial Booking Payment')
     .props.onClick();
   const switches = h.render().filter((node) => node.props?.role === 'switch');
-  assert.deepEqual(switches.map((node) => node.props['aria-checked']), [false, true, true]);
+  assert.deepEqual(
+    switches.map((node) => node.props['aria-checked']),
+    [false, true, true, false],
+  );
+  switches
+    .find((node) => node.props['aria-label'] === 'Set off partial payment against TJS commission')
+    .props.onClick();
   const reason = h.render().find((node) => node.type === 'input' && node.props.maxLength === 500);
   reason.props.onChange({ target: { value: 'Enable advance bookings' } });
   const save = h
@@ -202,6 +213,7 @@ test('partial switch changes independently and saves the backend configuration v
   const body = calls[0].options.body;
   assert.equal(body.configurationVersion, 3);
   assert.equal(body.partialBookingEnabled, true);
+  assert.equal(body.partialCommissionSetOffEnabled, true);
   assert.equal(body.fullOnlineEnabled, false);
   assert.equal(body.payAtLodgeEnabled, true);
   assert.equal(body.partialBookingNonRefundable, true);
