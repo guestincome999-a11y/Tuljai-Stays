@@ -20,13 +20,11 @@ import { useUnreadNotificationCount } from '../../notifications/hooks/useOwnerNo
 import { useRoomOperations } from '../../rooms/hooks/useRoomOperations';
 import { useTonightAvailability } from '../../rooms/hooks/useTonightAvailability';
 import { useOwnerFinanceSummary } from '../hooks/useOwnerFinanceSummary';
-import { useReceptionSnapshot } from '../hooks/useReceptionSnapshot';
 
 export function DashboardScreen() {
   const assignedLodges = useAssignedLodges();
   const roomBoard = useRoomOperations();
   const recent = useOwnerBookings(assignedLodges.selectedLodge?.id ?? null, null);
-  const reception = useReceptionSnapshot();
   const announcements = useOwnerAnnouncements();
   const notifications = useUnreadNotificationCount();
   const { isOffline } = useConnectivity();
@@ -140,7 +138,6 @@ export function DashboardScreen() {
         <RefreshControl
           onRefresh={() => {
             void assignedLodges.refresh();
-            void reception.refresh();
             void recent.refresh();
             void todayBookings.refresh();
             void roomBoard.refresh();
@@ -271,9 +268,9 @@ export function DashboardScreen() {
               action: () => router.push({ pathname: '/(app)/rooms', params: { tab: 'ROOMS' } }),
             },
             {
-              label: 'Lodge Profile',
-              icon: 'home-city-outline',
-              action: () => router.push('/(app)/profile'),
+              label: 'Upcoming Stays',
+              icon: 'calendar-clock-outline',
+              action: () => router.push('/(app)/upcoming'),
             },
           ] as const
         ).map((item) => (
@@ -318,18 +315,6 @@ export function DashboardScreen() {
       ))}
 
       <Text variant="titleMedium">{tr('Reception & Finances')}</Text>
-      <View style={styles.statusRow}>
-        <Button icon="qrcode-scan" mode="contained" onPress={() => router.push('/(app)/scan')}>
-          {tr('Scan QR')}
-        </Button>
-        <Button
-          icon="calendar-clock-outline"
-          mode="outlined"
-          onPress={() => router.push('/(app)/upcoming')}
-        >
-          {tr('Upcoming Stays')}
-        </Button>
-      </View>
       {announcements.emergencyAnnouncement ? (
         <Card mode="contained" style={styles.card}>
           <Card.Content style={styles.cardContent}>
@@ -355,29 +340,6 @@ export function DashboardScreen() {
         {tr('Revenue Settlements')}
       </Button>
 
-      <Card mode="outlined" style={styles.card}>
-        <Card.Content style={styles.cardContent}>
-          <Text variant="titleMedium">{tr('Reception Snapshot')}</Text>
-          {reception.isLoading ? (
-            <ActivityIndicator />
-          ) : reception.errorMessage ? (
-            <Text style={{ color: theme.colors.error }}>{reception.errorMessage}</Text>
-          ) : (
-            <>
-              <ReceptionRows title={tr("Today's Check-ins")} registers={reception.todayCheckIns} />
-              <ReceptionRows
-                title={tr("Today's Check-outs")}
-                registers={reception.todayCheckOuts}
-              />
-              <ReceptionRows
-                title={tr('Upcoming Check-outs')}
-                registers={reception.upcomingCheckOuts}
-              />
-            </>
-          )}
-        </Card.Content>
-      </Card>
-
       <View style={styles.actions}>
         <Button
           accessibilityHint="Opens arrivals, departures, and guest register summary."
@@ -399,37 +361,6 @@ export function DashboardScreen() {
         </Button>
       </View>
     </ScrollView>
-  );
-}
-
-function ReceptionRows({
-  registers,
-  title,
-}: {
-  registers: Array<{
-    expectedCheckoutAt: string | null;
-    primaryGuestName: string;
-    roomNumber: string | null;
-  }>;
-  title: string;
-}) {
-  const { tr } = useOwnerApp();
-  return (
-    <View style={styles.receptionBlock}>
-      <Text variant="titleSmall">{title}</Text>
-      {registers.length === 0 ? <Text variant="bodySmall">{tr('No guests yet.')}</Text> : null}
-      {registers.map((register) => (
-        <Text
-          key={`${title}-${register.primaryGuestName}-${register.roomNumber}`}
-          variant="bodySmall"
-        >
-          {register.primaryGuestName} - Room {register.roomNumber ?? 'Assigned'} -{' '}
-          {register.expectedCheckoutAt
-            ? new Date(register.expectedCheckoutAt).toLocaleString('en-IN')
-            : 'Time not set'}
-        </Text>
-      ))}
-    </View>
   );
 }
 
@@ -516,9 +447,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     width: 48,
   },
-  receptionBlock: {
-    gap: spacing.xs,
-  },
   screen: {
     flexGrow: 1,
     gap: spacing.lg,
@@ -541,9 +469,4 @@ const styles = StyleSheet.create({
   presence: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6 },
   presenceDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: ownerColors.muted },
   onlineDot: { backgroundColor: '#26724B' },
-  statusRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
 });
