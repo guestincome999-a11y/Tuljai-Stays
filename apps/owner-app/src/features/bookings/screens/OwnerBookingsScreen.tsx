@@ -1,6 +1,6 @@
 import type { BookingStatus, OwnerBookingSummary } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import {
@@ -22,7 +22,7 @@ import { DateRangeModal } from '../components/DateRangeModal';
 import { OwnerBookingCard } from '../components/OwnerBookingCard';
 import { useOwnerBookings } from '../hooks/useOwnerBookings';
 import type { OwnerBookingsFilters } from '../hooks/useOwnerBookings';
-import { addDays, formatDateKey, toDateKey } from '../utils/booking-display';
+import { addDays, formatDateKey, indiaDateKey, toDateKey } from '../utils/booking-display';
 
 type WhenKey = 'ALL' | 'TODAY' | 'UPCOMING' | 'PAST' | 'CUSTOM';
 type PaymentFilter = 'PAY_AT_LODGE' | 'PREPAID' | null;
@@ -72,7 +72,7 @@ function resolveFilters(
 
   switch (when) {
     case 'TODAY':
-      return { ...paymentFilter, date: toDateKey(today) };
+      return { ...paymentFilter, date: indiaDateKey(today) };
     case 'UPCOMING':
       return { ...paymentFilter, checkOutFrom: toDateKey(today), order: 'asc' };
     case 'PAST':
@@ -98,6 +98,7 @@ function formatRange(range: DateRange): string {
 }
 
 export function OwnerBookingsScreen() {
+  const { period } = useLocalSearchParams<{ period?: string }>();
   const assignedLodges = useAssignedLodges();
   const router = useRouter();
   const theme = useTheme();
@@ -109,7 +110,10 @@ export function OwnerBookingsScreen() {
     return () => clearTimeout(timeout);
   }, [search]);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
-  const [when, setWhen] = useState<WhenKey>('ALL');
+  const [when, setWhen] = useState<WhenKey>(period === 'today' ? 'TODAY' : 'ALL');
+  useEffect(() => {
+    if (period === 'today') setWhen('TODAY');
+  }, [period]);
   const [customRange, setCustomRange] = useState<DateRange | null>(null);
   const [pickerVisible, setPickerVisible] = useState(false);
   const [payment, setPayment] = useState<PaymentFilter>(null);

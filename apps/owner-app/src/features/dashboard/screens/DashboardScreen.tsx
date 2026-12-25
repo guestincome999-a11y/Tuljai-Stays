@@ -1,8 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import type { OwnerDashboardSummary } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
 import { useRouter } from 'expo-router';
-import type { ComponentProps } from 'react';
 import { useEffect, useState } from 'react';
 import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { ActivityIndicator, Button, Card, IconButton, Text, useTheme } from 'react-native-paper';
@@ -13,19 +11,19 @@ import { ownerColors } from '../../../owner-ui/theme';
 import { radius, spacing } from '../../../owner-ui/theme';
 import { useRealtime } from '../../../realtime/realtime-provider';
 import { useOwnerAnnouncements } from '../../announcements/hooks/useOwnerAnnouncements';
+import { indiaDateKey } from '../../bookings/utils/booking-display';
 import { OwnerBookingCard } from '../../bookings/components/OwnerBookingCard';
 import { useOwnerBookings } from '../../bookings/hooks/useOwnerBookings';
 import { getOwnerLodgeDetails } from '../../lodge-management/api/owner-amenities-api';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { useUnreadNotificationCount } from '../../notifications/hooks/useOwnerNotifications';
 import { useRoomOperations } from '../../rooms/hooks/useRoomOperations';
-import { useOwnerDashboardSummary } from '../hooks/useOwnerDashboardSummary';
+import { useTonightAvailability } from '../../rooms/hooks/useTonightAvailability';
 import { useOwnerFinanceSummary } from '../hooks/useOwnerFinanceSummary';
 import { useReceptionSnapshot } from '../hooks/useReceptionSnapshot';
 
 export function DashboardScreen() {
   const assignedLodges = useAssignedLodges();
-  const dashboard = useOwnerDashboardSummary();
   const roomBoard = useRoomOperations();
   const recent = useOwnerBookings(assignedLodges.selectedLodge?.id ?? null, null);
   const reception = useReceptionSnapshot();
@@ -39,7 +37,15 @@ export function DashboardScreen() {
   const selectedLodge = assignedLodges.selectedLodge;
   const lodgeId = selectedLodge?.id ?? null;
   const finance = useOwnerFinanceSummary(lodgeId);
-  const financeSummary = finance.data;
+  const financeDashboard = finance.data?.dashboard;
+  const todayBookings = useOwnerBookings(lodgeId, null, { date: indiaDateKey(), limit: 1 });
+  const availableTonight = useTonightAvailability(
+    selectedLodge,
+    roomBoard.roomTypes,
+    !roomBoard.isLoading && !roomBoard.errorMessage,
+    isOffline,
+  );
+  const online = !isOffline && realtime.connected;
   const [lodgeLocation, setLodgeLocation] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
@@ -56,42 +62,44 @@ export function DashboardScreen() {
       current = false;
     };
   }, [isOffline, lodgeId]);
-  const stats = getDashboardStats(dashboard.data, tr);
   const cover = roomBoard.photos.find(
     (photo) => photo.isCover && photo.approvalStatus === 'APPROVED',
   );
   const overview = [
     {
       label: tr("Today's Bookings"),
-      value: dashboard.data ? String(dashboard.data.todayBookings) : '—',
-      icon: 'calendar-check-outline' as const,
-    },
-    {
-      label: tr('Total Rooms'),
-      value: roomBoard.isLoading || roomBoard.errorMessage ? '—' : String(roomBoard.rooms.length),
-      icon: 'bed-outline' as const,
-    },
-    {
-      label: tr('Pending Requests'),
-      value: dashboard.data ? String(dashboard.data.pendingBookings) : '—',
-      icon: 'clock-outline' as const,
-    },
-    {
-      label: tr('Revenue Receivable from TJS'),
       value:
-        financeSummary?.reconciliation?.status === 'REVIEW_REQUIRED'
-          ? tr('Under review')
-          : financeSummary
-            ? `₹${formatMoney(financeSummary.balance.ownerPayable)}`
-            : '—',
-      icon: 'cash-multiple' as const,
+        !todayBookings.isLoading && !todayBookings.errorMessage && !isOffline
+          ? String(todayBookings.totalItems)
+          : '—',
+      icon: 'calendar-check-outline',
+      onPress: () => router.push({ pathname: '/(app)/bookings', params: { period: 'today' } }),
     },
-  ];
-  // Bell badge must reflect unread notifications only. Pending bookings is a
-  // separate operational metric (shown in its own stat card below) and must
-  // never be folded into this count — doing so kept the badge "stuck" at the
-  // pending-bookings number even after the owner marked all notifications
-  // read, since that number doesn't change on mark-all-read.
+    {
+      label: tr('Available Rooms'),
+      value: availableTonight?.toString() ?? '—',
+      detail: tr('Tonight'),
+      icon: 'bed-outline',
+      onPress: () => router.push({ pathname: '/(app)/rooms', params: { tab: 'ROOMS' } }),
+    },
+    {
+      label: tr("Today's Revenue"),
+      value: formatMoney(financeDashboard?.todayRevenue.net),
+      icon: 'cash-multiple',
+      onPress: () => router.push({ pathname: '/(app)/reports', params: { view: 'today-revenue' } }),
+    },
+    {
+      label: tr('Commission Pending'),
+      value:
+        finance.data?.reconciliation?.status === 'REVIEW_REQUIRED'
+          ? tr('Under review')
+          : formatMoney(financeDashboard?.fullOnlineCommissionPending),
+      detail: tr('Full online payments'),
+      icon: 'bank-transfer-in',
+      onPress: () =>
+        router.push({ pathname: '/(app)/reports', params: { view: 'online-commission' } }),
+    },
+  ] as const;
   const bellAlertCount = notifications.unreadCount;
 
   if (assignedLodges.isLoading && !selectedLodge) {
@@ -119,7 +127,6 @@ export function DashboardScreen() {
           actionLabel={tr('Retry')}
           onActionPress={() => {
             void assignedLodges.refresh();
-            void dashboard.refresh();
           }}
         />
       </View>
@@ -133,17 +140,28 @@ export function DashboardScreen() {
         <RefreshControl
           onRefresh={() => {
             void assignedLodges.refresh();
-            void dashboard.refresh();
             void reception.refresh();
             void recent.refresh();
+            void todayBookings.refresh();
             void roomBoard.refresh();
             void finance.refresh();
           }}
-          refreshing={assignedLodges.isRefreshing || dashboard.isRefreshing || reception.isLoading}
+          refreshing={
+            assignedLodges.isRefreshing ||
+            todayBookings.isRefreshing ||
+            roomBoard.isRefreshing ||
+            finance.isRefreshing
+          }
           tintColor={theme.colors.primary}
         />
       }
     >
+      <View style={styles.presence} accessibilityLiveRegion="polite">
+        <View style={[styles.presenceDot, online && styles.onlineDot]} />
+        <Text variant="labelMedium">
+          {online ? tr('Online') : isOffline ? tr('Offline') : tr('Connecting…')}
+        </Text>
+      </View>
       <View style={styles.header}>
         <View style={styles.lodgeAvatar}>
           {cover ? (
@@ -211,60 +229,28 @@ export function DashboardScreen() {
             key={item.label}
             mode="outlined"
             style={styles.statCard}
-            onPress={
-              item.icon === 'cash-multiple'
-                ? () =>
-                    router.push({
-                      pathname: '/(app)/reports',
-                      params: { view: 'revenue-settlements' },
-                    })
-                : undefined
-            }
+            accessibilityRole="button"
+            accessibilityLabel={`${item.label}, ${item.value}`}
+            onPress={item.onPress}
           >
             <Card.Content style={styles.statContent}>
               <MaterialCommunityIcons color={ownerColors.primary} name={item.icon} size={23} />
               <Text style={{ color: ownerColors.text, fontWeight: '700' }} variant="titleLarge">
                 {item.value}
               </Text>
-              <Text
-                style={{
-                  color: item.icon === 'cash-multiple' ? ownerColors.text : ownerColors.muted,
-                  fontWeight: item.icon === 'cash-multiple' ? '700' : '400',
-                }}
-                variant="bodySmall"
-              >
+              <Text style={{ color: ownerColors.muted }} variant="bodySmall">
                 {item.label}
               </Text>
-              {item.icon === 'cash-multiple' && financeSummary ? (
-                <Text variant="bodySmall" style={{ color: '#9A7200', fontWeight: '600' }}>
-                  {financeSummary.balance.period}
-                  {financeSummary.reconciliation?.status === 'REVIEW_REQUIRED'
-                    ? '\nContact Tuljai Stays for financial review.'
-                    : ''}
-                </Text>
-              ) : null}
-              {item.icon === 'cash-multiple' && finance.isCached && financeSummary ? (
-                <Text variant="bodySmall" style={{ color: ownerColors.muted }}>
-                  {tr('Saved financial values; awaiting refresh.')}
-                </Text>
-              ) : null}
-              {item.icon === 'cash-multiple' && finance.errorMessage ? (
-                <Text variant="bodySmall" style={{ color: theme.colors.error }}>
-                  {tr(finance.errorMessage)}
-                </Text>
-              ) : null}
+              {'detail' in item ? <Text variant="labelSmall">{item.detail}</Text> : null}
             </Card.Content>
           </Card>
         ))}
       </View>
-      <Text style={{ color: ownerColors.muted }} variant="bodySmall">
-        {tr(
-          assignedLodges.lodges.length > 1
-            ? 'Revenue Info shows this lodge. Other dashboard totals include all your lodges.'
-            : 'Revenue receivable uses verified payments, commission and settlements for all dates.',
-        )}
-      </Text>
-
+      {finance.errorMessage && !isOffline ? (
+        <Text style={{ color: theme.colors.error }} variant="bodySmall">
+          {tr(finance.errorMessage)}
+        </Text>
+      ) : null}
       <Text variant="titleMedium">{tr('Quick Actions')}</Text>
       <View style={styles.quickGrid}>
         {(
@@ -280,10 +266,9 @@ export function DashboardScreen() {
               action: () => router.push('/(app)/scan'),
             },
             {
-              label: 'Room Availability',
+              label: 'Rooms',
               icon: 'bed-outline',
-              action: () =>
-                router.push({ pathname: '/(app)/rooms', params: { tab: 'AVAILABILITY' } }),
+              action: () => router.push({ pathname: '/(app)/rooms', params: { tab: 'ROOMS' } }),
             },
             {
               label: 'Lodge Profile',
@@ -360,127 +345,15 @@ export function DashboardScreen() {
         </Card>
       ) : null}
 
-      <Card mode="outlined" style={styles.card}>
-        <Card.Content style={styles.cardContent}>
-          <Text variant="titleMedium">{tr('Owner Status')}</Text>
-          <View style={styles.statusRow}>
-            {(['AVAILABLE', 'BUSY', 'OFFLINE'] as const).map((status) => (
-              <Button
-                accessibilityHint={`Sets owner status to ${formatOwnerStatus(status, tr)} for live presence.`}
-                accessibilityLabel={`Set owner status ${formatOwnerStatus(status, tr)}`}
-                key={status}
-                mode={realtime.ownerStatus === status ? 'contained' : 'outlined'}
-                onPress={() => realtime.setOwnerStatus(status)}
-              >
-                {formatOwnerStatus(status, tr)}
-              </Button>
-            ))}
-          </View>
-          <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
-            {realtime.connected
-              ? tr('Live presence connected')
-              : tr('Reconnecting to live presence')}
-          </Text>
-        </Card.Content>
-      </Card>
-
-      {assignedLodges.lodges.length > 1 ? (
-        <Card mode="outlined" style={styles.card}>
-          <Card.Content style={styles.cardContent}>
-            <Text variant="titleMedium">Multiple lodges assigned</Text>
-            <Text variant="bodyMedium">
-              Lodge selection is prepared and will be expanded in a later owner sequence.
-            </Text>
-          </Card.Content>
-        </Card>
-      ) : null}
-
-      {assignedLodges.errorMessage || dashboard.errorMessage ? (
-        <Card mode="outlined" style={styles.card}>
-          <Card.Content style={styles.cardContent}>
-            <Text variant="titleMedium">{tr('Dashboard status')}</Text>
-            <Text variant="bodyMedium">
-              {assignedLodges.errorMessage ?? dashboard.errorMessage}
-            </Text>
-            <Button
-              disabled={isOffline}
-              mode="contained-tonal"
-              onPress={() => {
-                void assignedLodges.refresh();
-                void dashboard.refresh();
-              }}
-            >
-              {tr('Retry')}
-            </Button>
-          </Card.Content>
-        </Card>
-      ) : null}
-
-      <Card mode="contained" style={styles.statusCard}>
-        <Card.Content style={styles.cardContent}>
-          <Text variant="titleMedium">{tr('Operational Dashboard')}</Text>
-          <Text variant="bodyMedium">
-            {tr('Live booking, room, revenue, and commission summary for assigned lodges.')}
-          </Text>
-          <Text style={{ color: theme.colors.primary }} variant="labelLarge">
-            {isOffline ? tr('Offline shell available') : tr('Online')}
-          </Text>
-          {isOffline ? (
-            <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
-              Server actions such as booking responses, QR scan, checkout, room updates, photo
-              upload, and notification read actions are paused until online.
-            </Text>
-          ) : null}
-        </Card.Content>
-      </Card>
-
-      <View style={styles.financeGrid}>
-        <FinanceCard
-          accessibilityHint="Opens all bookings that make up your income."
-          icon="hand-coin-outline"
-          label="Total Income"
-          onPress={() => router.push('/(app)/bookings')}
-          subtitle="Eligible booking income received by your lodge"
-          value={dashboard.data ? formatMoney(dashboard.data.totalIncome) : '—'}
-          variant="income"
-        />
-        <FinanceCard
-          accessibilityHint="Opens the commission payment history recorded by Tuljai Stays."
-          icon="hand-extended-outline"
-          label={tr('Commission Payable')}
-          onPress={() =>
-            router.push({ pathname: '/(app)/reports', params: { view: 'settlements' } })
-          }
-          subtitle="Commission payable to Tuljai Stays from lodge collections"
-          value={financeSummary ? formatMoney(financeSummary.balance.payable) : '—'}
-          variant="payable"
-        />
-        <FinanceCard
-          accessibilityHint="Opens revenue payments from Tuljai Stays to your lodge."
-          icon="bank-transfer-in"
-          label={tr('Revenue Settlements')}
-          onPress={() =>
-            router.push({ pathname: '/(app)/reports', params: { view: 'revenue-settlements' } })
-          }
-          subtitle={tr('View payments received from Tuljai Stays')}
-          value="View"
-          isAmount={false}
-          variant="income"
-        />
-      </View>
-
-      <View style={styles.statGrid}>
-        {stats.map((item) => (
-          <Card key={item.label} mode="outlined" style={styles.statCard}>
-            <Card.Content style={styles.statContent}>
-              <Text style={{ color: theme.colors.primary }} variant="headlineSmall">
-                {item.value}
-              </Text>
-              <Text variant="bodySmall">{item.label}</Text>
-            </Card.Content>
-          </Card>
-        ))}
-      </View>
+      <Button
+        icon="bank-transfer-in"
+        mode="outlined"
+        onPress={() =>
+          router.push({ pathname: '/(app)/reports', params: { view: 'revenue-settlements' } })
+        }
+      >
+        {tr('Revenue Settlements')}
+      </Button>
 
       <Card mode="outlined" style={styles.card}>
         <Card.Content style={styles.cardContent}>
@@ -529,50 +402,6 @@ export function DashboardScreen() {
   );
 }
 
-function FinanceCard({
-  accessibilityHint,
-  icon,
-  label,
-  onPress,
-  subtitle,
-  value,
-  variant,
-  isAmount = true,
-}: {
-  accessibilityHint: string;
-  icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
-  label: string;
-  onPress: () => void;
-  subtitle: string;
-  value: string;
-  variant: 'income' | 'payable';
-  isAmount?: boolean;
-}) {
-  const colors = variant === 'income' ? financeColors.income : financeColors.payable;
-
-  return (
-    <Card
-      accessibilityHint={accessibilityHint}
-      accessibilityLabel={`${label}, ${isAmount ? 'Rs. ' : ''}${value}`}
-      mode="contained"
-      onPress={onPress}
-      style={[styles.financeCard, { backgroundColor: colors.background }]}
-    >
-      <Card.Content style={styles.financeContent}>
-        <View style={[styles.financeIcon, { backgroundColor: colors.iconBackground }]}>
-          <MaterialCommunityIcons color={colors.icon} name={icon} size={27} />
-        </View>
-        <Text style={[styles.financeLabel, { color: colors.label }]}>{label}</Text>
-        <Text style={[styles.financeValue, { color: colors.value }]}>
-          {isAmount ? 'Rs. ' : ''}
-          {value}
-        </Text>
-        <Text style={[styles.financeSubtitle, { color: colors.subtitle }]}>{subtitle}</Text>
-      </Card.Content>
-    </Card>
-  );
-}
-
 function ReceptionRows({
   registers,
   title,
@@ -604,63 +433,10 @@ function ReceptionRows({
   );
 }
 
-function getDashboardStats(
-  summary: OwnerDashboardSummary | null,
-  tr: (english: string) => string,
-): Array<{
-  label: string;
-  value: string;
-}> {
-  if (!summary) {
-    return [
-      { label: tr('Pending Bookings'), value: '—' },
-      { label: tr("Today's Bookings"), value: '—' },
-      { label: tr("Today's Check-ins"), value: '—' },
-      { label: tr("Today's Check-outs"), value: '—' },
-      { label: tr('Available Rooms'), value: '—' },
-      { label: tr('Occupied Rooms'), value: '—' },
-      { label: tr('Maintenance'), value: '—' },
-      { label: tr('Average Rating'), value: '-' },
-      { label: tr('Unread Notifications'), value: '—' },
-    ];
-  }
-
-  return [
-    { label: tr('Pending Bookings'), value: String(summary.pendingBookings) },
-    { label: tr("Today's Bookings"), value: String(summary.todayBookings) },
-    { label: tr("Today's Check-ins"), value: String(summary.checkedInGuests) },
-    { label: tr("Today's Check-outs"), value: String(summary.todayCheckOuts) },
-    { label: tr('Available Rooms'), value: String(summary.availableRooms) },
-    { label: tr('Occupied Rooms'), value: String(summary.occupiedRooms) },
-    { label: tr('Maintenance'), value: String(summary.roomsUnderMaintenance) },
-    { label: tr('Average Rating'), value: summary.averageRating?.toFixed(1) ?? '-' },
-    { label: tr('Unread Notifications'), value: String(summary.recentNotifications.length) },
-  ];
-}
-
-function formatMoney(value: string): string {
-  const parsed = Number(value);
-
-  if (!Number.isFinite(parsed)) {
-    return value;
-  }
-
-  return parsed.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function formatOwnerStatus(
-  status: 'AVAILABLE' | 'BUSY' | 'OFFLINE',
-  tr: (english: string) => string,
-): string {
-  if (status === 'AVAILABLE') {
-    return tr('Available');
-  }
-
-  if (status === 'BUSY') {
-    return tr('Busy');
-  }
-
-  return tr('Offline');
+function formatMoney(value: string | undefined) {
+  return value === undefined
+    ? '—'
+    : Number(value).toLocaleString('en-IN', { style: 'currency', currency: 'INR' });
 }
 
 const styles = StyleSheet.create({
@@ -714,43 +490,6 @@ const styles = StyleSheet.create({
   cardContent: {
     gap: spacing.sm,
   },
-  financeCard: {
-    borderRadius: radius.lg,
-    flex: 1,
-    minWidth: 130,
-  },
-  financeContent: {
-    gap: spacing.xs,
-    minHeight: 160,
-  },
-  financeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.md,
-  },
-  financeIcon: {
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    borderRadius: radius.full,
-    height: 46,
-    justifyContent: 'center',
-    width: 46,
-  },
-  financeLabel: {
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: spacing.xs,
-  },
-  financeSubtitle: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  financeValue: {
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    lineHeight: 31,
-  },
   center: {
     alignItems: 'center',
     flex: 1,
@@ -799,31 +538,12 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.md,
   },
-  statusCard: {
-    borderRadius: radius.sm,
-  },
+  presence: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6 },
+  presenceDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: ownerColors.muted },
+  onlineDot: { backgroundColor: '#26724B' },
   statusRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
 });
-
-const financeColors = {
-  income: {
-    background: '#FFFFFF',
-    icon: ownerColors.primary,
-    iconBackground: ownerColors.blush,
-    label: ownerColors.text,
-    subtitle: ownerColors.muted,
-    value: ownerColors.deep,
-  },
-  payable: {
-    background: ownerColors.blush,
-    icon: ownerColors.primary,
-    iconBackground: '#FFFFFF',
-    label: ownerColors.text,
-    subtitle: ownerColors.muted,
-    value: ownerColors.deep,
-  },
-} as const;

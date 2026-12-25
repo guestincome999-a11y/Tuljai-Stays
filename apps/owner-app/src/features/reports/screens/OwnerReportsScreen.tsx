@@ -1,7 +1,7 @@
 import { reportPeriod, validReportRange } from '@tuljai/shared';
 import type { BookingReportRow, LodgeCommissionTransaction } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import {
@@ -18,7 +18,10 @@ import {
 } from 'react-native-paper';
 
 import { FormErrorBanner } from '../../../components/FormErrorBanner';
+import { useOwnerApp } from '../../../owner-ui/OwnerAppProvider';
 import { radius, spacing } from '../../../owner-ui/theme';
+import { useOwnerFinanceSummary } from '../../dashboard/hooks/useOwnerFinanceSummary';
+import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { exportOwnerBookingReportPdf } from '../api/owner-reports-api';
 import { ReportDateField } from '../components/ReportDateField';
 import { useOwnerReports } from '../hooks/useOwnerReports';
@@ -32,7 +35,91 @@ export function OwnerReportsScreen() {
   const { view } = useLocalSearchParams<{ view?: string }>();
   if (view === 'settlements' || view === 'revenue-settlements')
     return <OwnerFinanceScreen mode={view === 'settlements' ? 'commission' : 'revenue'} />;
+  if (view === 'today-revenue' || view === 'online-commission')
+    return <DashboardFinanceDetails commission={view === 'online-commission'} />;
   return <GeneralOwnerReportsScreen />;
+}
+
+function DashboardFinanceDetails({ commission }: { commission: boolean }) {
+  const { selectedLodge } = useAssignedLodges();
+  const finance = useOwnerFinanceSummary(selectedLodge?.id ?? null);
+  const router = useRouter();
+  const theme = useTheme();
+  const { tr } = useOwnerApp();
+  const dashboard = finance.data?.dashboard;
+  const review = commission && finance.data?.reconciliation?.status === 'REVIEW_REQUIRED';
+  const revenue = dashboard?.todayRevenue;
+  const amount = commission ? dashboard?.fullOnlineCommissionPending : revenue?.net;
+  const money = (value: string) =>
+    Number(value).toLocaleString('en-IN', { style: 'currency', currency: 'INR' });
+
+  return (
+    <ScrollView
+      contentContainerStyle={[styles.screen, { backgroundColor: theme.colors.background }]}
+      refreshControl={
+        <RefreshControl
+          refreshing={finance.isRefreshing}
+          onRefresh={() => void finance.refresh()}
+        />
+      }
+    >
+      <Text variant="headlineSmall">
+        {tr(commission ? 'Commission Pending' : "Today's Revenue")}
+      </Text>
+      {selectedLodge ? <Text variant="bodyMedium">{selectedLodge.name}</Text> : null}
+      {finance.isLoading ? <ActivityIndicator /> : null}
+      <FormErrorBanner
+        message={
+          finance.errorMessage ||
+          (!finance.isLoading && finance.data && !dashboard
+            ? tr('This financial breakdown is currently unavailable.')
+            : null)
+        }
+      />
+      {amount !== undefined || review ? (
+        <Card mode="outlined" style={styles.card}>
+          <Card.Content style={styles.cardContent}>
+            <Text variant="headlineSmall">{review ? tr('Under review') : money(amount!)}</Text>
+            {commission ? (
+              <Text variant="bodyMedium">
+                {tr(
+                  'Tuljai Stays deducts commission on full online payments when settling your revenue.',
+                )}
+              </Text>
+            ) : revenue ? (
+              <>
+                <Text>
+                  {tr('Online payments')} · {money(revenue.online)}
+                </Text>
+                <Text>
+                  {tr('Payments at the lodge')} · {money(revenue.atLodge)}
+                </Text>
+                <Text>
+                  {tr('Refunds')} · {money(revenue.refunds)}
+                </Text>
+                <Text variant="bodySmall">
+                  {tr('Payments and refunds recorded today in India time.')}
+                </Text>
+              </>
+            ) : null}
+          </Card.Content>
+        </Card>
+      ) : null}
+      {commission ? (
+        <Button
+          mode="outlined"
+          onPress={() =>
+            router.push({
+              pathname: '/(app)/reports',
+              params: { view: 'revenue-settlements' },
+            })
+          }
+        >
+          {tr('Revenue Settlements')}
+        </Button>
+      ) : null}
+    </ScrollView>
+  );
 }
 
 function GeneralOwnerReportsScreen() {

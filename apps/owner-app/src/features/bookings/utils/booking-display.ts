@@ -113,6 +113,18 @@ export function getRoomRequirement(booking: Pick<OwnerBookingSummary, 'roomTypeN
   return `1 × ${booking.roomTypeName}`;
 }
 
+export function indiaDateKey(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  return ['year', 'month', 'day']
+    .map((key) => parts.find((part) => part.type === key)?.value)
+    .join('-');
+}
+
 export function toDateKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');

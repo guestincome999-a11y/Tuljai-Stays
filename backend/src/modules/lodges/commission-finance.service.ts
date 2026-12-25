@@ -190,6 +190,39 @@ export class LodgeCommissionFinanceService {
           Prisma.sql`WHERE f.lodge_id=${lodgeId}::uuid`,
         );
         const issues = await this.reconciliation(tx, lodgeId);
+        const [today] = await tx.$queryRaw<
+          NonNullable<OwnerFinanceSummary['dashboard']>['todayRevenue'][]
+        >`
+          WITH day AS (
+            SELECT date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AS start
+          ), receipts AS (
+            SELECT COALESCE(SUM(e.amount_paise) FILTER (WHERE e.kind='ONLINE_RECEIPT'),0) AS online,
+              COALESCE(SUM(e.amount_paise) FILTER (WHERE e.kind='OFFLINE_RECEIPT'),0) AS lodge,
+              COALESCE(SUM(e.amount_paise) FILTER (WHERE e.kind='REFUND'),0) AS refunds
+            FROM bookings b JOIN lodge_financial_entries e ON e.booking_id=b.id CROSS JOIN day
+            WHERE b.lodge_id=${lodgeId}::uuid AND b.deleted_at IS NULL
+              AND e.kind IN ('ONLINE_RECEIPT','OFFLINE_RECEIPT','REFUND')
+              AND e.occurred_at >= (day.start AT TIME ZONE 'Asia/Kolkata')
+              AND e.occurred_at < ((day.start + interval '1 day') AT TIME ZONE 'Asia/Kolkata')
+              AND NOT EXISTS (
+                SELECT 1 FROM finance_trash t WHERE t.booking_id=b.id AND t.restored_at IS NULL
+              )
+          )
+          SELECT (online/100)::numeric(16,2)::text AS online,
+            (lodge/100)::numeric(16,2)::text AS "atLodge",
+            (refunds/100)::numeric(16,2)::text AS refunds,
+            ((online+lodge-refunds)/100)::numeric(16,2)::text AS net
+          FROM receipts
+        `;
+        const [fullOnline] = await tx.$queryRaw<{ amount: string }[]>`
+          SELECT (COALESCE(SUM(f.pending_paise),0)/100)::numeric(16,2)::text AS amount
+          FROM lodge_booking_financials f JOIN bookings b ON b.id=f.booking_id
+          WHERE f.lodge_id=${lodgeId}::uuid AND f.eligible
+            AND f.payment_status='FULLY_PAID' AND f.online_paise>=f.generated_paise
+            AND f.online_paise>f.refund_paise AND f.offline_paise=0
+            AND COALESCE(b.payment_snapshot->>'mode',
+              CASE WHEN b.advance_amount>0 THEN 'PARTIAL' ELSE 'ONLINE' END)='ONLINE'
+        `;
         const [paid] = await tx.$queryRaw<{ amount: string; lastPaymentAt: string | null }[]>`
         SELECT COALESCE(SUM(a.amount),0)::text AS amount,MAX(s.settled_at)::text AS "lastPaymentAt" FROM lodge_commission_settlements s
         JOIN lodge_commission_settlement_allocations a ON a.settlement_id=s.id JOIN lodge_commission_ledger l ON l.id=a.ledger_id
@@ -197,6 +230,7 @@ export class LodgeCommissionFinanceService {
         WHERE s.lodge_id=${lodgeId}::uuid AND s.payment_method<>'REVENUE_OFFSET'`;
         return {
           lodgeName: lodge.name,
+          dashboard: { todayRevenue: today!, fullOnlineCommissionPending: fullOnline!.amount },
           reconciliation: {
             status: issues.length ? ('REVIEW_REQUIRED' as const) : ('VERIFIED' as const),
             issues,

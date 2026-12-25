@@ -5,7 +5,6 @@ import type {
   Room,
   RoomStatus,
   RoomType,
-  ProtectedAvailabilityBooking,
 } from '@tuljai/types';
 import { EmptyState } from '@tuljai/ui';
 import * as ImagePicker from 'expo-image-picker';
@@ -18,7 +17,6 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -30,7 +28,6 @@ import {
   Card,
   Chip,
   IconButton,
-  Menu,
   Snackbar,
   Text,
   TextInput,
@@ -41,18 +38,16 @@ import { FormErrorBanner } from '../../../components/FormErrorBanner';
 import { StatusBadge } from '../../../owner-ui/components';
 import { ownerColors } from '../../../owner-ui/theme';
 import { radius, spacing } from '../../../owner-ui/theme';
-import { DateRangeModal } from '../../bookings/components/DateRangeModal';
-import { addDays, formatDateKey, toDateKey } from '../../bookings/utils/booking-display';
+import { indiaDateKey } from '../../bookings/utils/booking-display';
 import { useOwnerAmenities } from '../../lodge-management/hooks/useOwnerAmenities';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import type { PickedPhoto } from '../api/owner-rooms-api';
-import { useDateAvailability } from '../hooks/useDateAvailability';
+import { useTonightAvailability } from '../hooks/useTonightAvailability';
 import { useRoomOperations } from '../hooks/useRoomOperations';
 
-type RoomTab = 'AMENITIES' | 'ROOM_TYPES' | 'ROOMS' | 'AVAILABILITY' | 'GALLERY';
+type RoomTab = 'AMENITIES' | 'ROOM_TYPES' | 'ROOMS' | 'GALLERY';
 
 const tabs: Array<{ label: string; value: RoomTab }> = [
-  { label: 'Availability', value: 'AVAILABILITY' },
   { label: 'Rooms', value: 'ROOMS' },
   { label: 'Room Types', value: 'ROOM_TYPES' },
   { label: 'Amenities', value: 'AMENITIES' },
@@ -89,30 +84,19 @@ export function RoomManagementScreen() {
   const amenities = useOwnerAmenities();
   const rooms = useRoomOperations();
   const theme = useTheme();
-  const [activeTab, setActiveTab] = useState<RoomTab>('AVAILABILITY');
+  const [activeTab, setActiveTab] = useState<RoomTab>('ROOMS');
   const [editingRoomType, setEditingRoomType] = useState<RoomType | null>(null);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [roomTypeFormVisible, setRoomTypeFormVisible] = useState(false);
   const [roomFormVisible, setRoomFormVisible] = useState(false);
   const [manualBookingFormVisible, setManualBookingFormVisible] = useState(false);
   const [photoFormVisible, setPhotoFormVisible] = useState(false);
-  const [stay, setStay] = useState(() => ({
-    from: toDateKey(new Date()),
-    to: toDateKey(addDays(new Date(), 1)),
-  }));
-  const [datePickerVisible, setDatePickerVisible] = useState(false);
-  const [dateMenuVisible, setDateMenuVisible] = useState(false);
-  const [typeMenuVisible, setTypeMenuVisible] = useState(false);
-  const [selectedTypeId, setSelectedTypeId] = useState('');
-  const availability = useDateAvailability(
-    assignedLodges.selectedLodge?.id ?? null,
+  const availableTonight = useTonightAvailability(
+    assignedLodges.selectedLodge,
     rooms.roomTypes,
-    stay.from,
-    stay.to,
-    activeTab === 'AVAILABILITY',
+    !rooms.isLoading && !rooms.errorMessage,
     rooms.isOffline,
   );
-  useEffect(() => setSelectedTypeId(''), [assignedLodges.selectedLodge?.id]);
   const selectedLodgeName =
     assignedLodges.selectedLodge?.name ??
     (assignedLodges.isLoading ? 'Loading lodge…' : 'No lodge selected');
@@ -164,86 +148,12 @@ export function RoomManagementScreen() {
         }
       >
         <View style={styles.header}>
-          <Text variant="headlineSmall">Room Availability</Text>
+          <Text variant="headlineSmall">Rooms</Text>
           <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
             {selectedLodgeName}
           </Text>
         </View>
 
-        <Menu
-          visible={dateMenuVisible}
-          onDismiss={() => setDateMenuVisible(false)}
-          anchor={
-            <Button mode="outlined" icon="chevron-down" onPress={() => setDateMenuVisible(true)}>
-              Availability dates: {formatDateKey(stay.from)} – {formatDateKey(stay.to)}
-            </Button>
-          }
-        >
-          {['Today', 'Tomorrow', 'Next 7 days', 'Custom dates'].map((label, index) => (
-            <Menu.Item
-              key={label}
-              title={label}
-              onPress={() => {
-                setDateMenuVisible(false);
-                if (index === 3) {
-                  setDatePickerVisible(true);
-                  return;
-                }
-                const start = addDays(new Date(), index === 1 ? 1 : 0);
-                setStay({
-                  from: toDateKey(start),
-                  to: toDateKey(addDays(start, index === 2 ? 7 : 1)),
-                });
-              }}
-            />
-          ))}
-        </Menu>
-        <Menu
-          visible={typeMenuVisible}
-          onDismiss={() => setTypeMenuVisible(false)}
-          anchor={
-            <Button mode="outlined" icon="chevron-down" onPress={() => setTypeMenuVisible(true)}>
-              {rooms.roomTypes.find((type) => type.id === selectedTypeId)?.name ?? 'All room types'}
-            </Button>
-          }
-        >
-          <Menu.Item
-            title="All room types"
-            onPress={() => {
-              setSelectedTypeId('');
-              setTypeMenuVisible(false);
-            }}
-          />
-          {rooms.roomTypes.map((type) => (
-            <Menu.Item
-              key={type.id}
-              title={type.name}
-              onPress={() => {
-                setSelectedTypeId(type.id);
-                setTypeMenuVisible(false);
-              }}
-            />
-          ))}
-        </Menu>
-        <View style={styles.dateRow}>
-          {[
-            { label: 'Check-in', value: stay.from },
-            { label: 'Check-out', value: stay.to },
-          ].map((date) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Choose ${date.label} date, ${formatDateKey(date.value)}`}
-              key={date.label}
-              onPress={() => setDatePickerVisible(true)}
-              style={styles.dateCard}
-            >
-              <Text style={{ color: ownerColors.muted }} variant="labelSmall">
-                {date.label}
-              </Text>
-              <Text variant="titleSmall">{formatDateKey(date.value)}</Text>
-            </Pressable>
-          ))}
-        </View>
         <View style={styles.summaryGrid}>
           <SummaryCard
             label="All Rooms"
@@ -251,14 +161,7 @@ export function RoomManagementScreen() {
               rooms.isLoading || assignedLodges.isLoading ? '—' : rooms.rooms.length.toString()
             }
           />
-          <SummaryCard
-            label="Available now"
-            value={
-              rooms.isLoading || assignedLodges.isLoading
-                ? '—'
-                : (statusCounts.AVAILABLE ?? 0).toString()
-            }
-          />
+          <SummaryCard label="Available tonight" value={availableTonight?.toString() ?? '—'} />
           <SummaryCard
             label="Occupied now"
             value={
@@ -333,83 +236,69 @@ export function RoomManagementScreen() {
         ) : null}
 
         {activeTab === 'ROOMS' ? (
-          <RoomsTab
-            housekeepingNotes={rooms.housekeepingNotes}
-            isSubmitting={rooms.isSubmitting}
-            focusedRoomId={focusedRoomId}
-            focusedRoomTypeId={focusedRoomTypeId}
-            roomTypeById={rooms.roomTypeById}
-            rooms={displayedRooms}
-            onAdd={() => {
-              setEditingRoom(null);
-              setRoomFormVisible(true);
-            }}
-            onEdit={(room) => {
-              setEditingRoom(room);
-              setRoomFormVisible(true);
-            }}
-            onSaveNote={(roomId, note) => {
-              void rooms.saveHousekeepingNote(roomId, note);
-            }}
-            onStatusChange={(room, status) => {
-              if (room.status === 'OCCUPIED' && status !== 'OCCUPIED') {
+          <>
+            <ManualBookings
+              bookings={rooms.manualBookings}
+              disabled={rooms.isOffline || rooms.isSubmitting}
+              canAdd={rooms.rooms.length > 0}
+              onAdd={() => setManualBookingFormVisible(true)}
+              onRemove={(booking) => {
                 Alert.alert(
-                  'Room is occupied',
-                  'Changing an occupied room can affect active guests. Continue?',
+                  'Remove offline booking?',
+                  `Release room ${booking.roomNumber} for these dates?`,
                   [
-                    { style: 'cancel', text: 'Cancel' },
+                    { style: 'cancel', text: 'Keep booking' },
                     {
                       onPress: () => {
-                        void rooms.updateRoomStatus(room.id, status);
+                        void rooms.deleteManualBooking(booking.id);
                       },
-                      text: 'Continue',
+                      style: 'destructive',
+                      text: 'Remove booking',
                     },
                   ],
                 );
-                return;
-              }
+              }}
+            />
+            <RoomsTab
+              housekeepingNotes={rooms.housekeepingNotes}
+              isSubmitting={rooms.isSubmitting}
+              focusedRoomId={focusedRoomId}
+              focusedRoomTypeId={focusedRoomTypeId}
+              roomTypeById={rooms.roomTypeById}
+              rooms={displayedRooms}
+              onAdd={() => {
+                setEditingRoom(null);
+                setRoomFormVisible(true);
+              }}
+              onEdit={(room) => {
+                setEditingRoom(room);
+                setRoomFormVisible(true);
+              }}
+              onSaveNote={(roomId, note) => {
+                void rooms.saveHousekeepingNote(roomId, note);
+              }}
+              onStatusChange={(room, status) => {
+                if (room.status === 'OCCUPIED' && status !== 'OCCUPIED') {
+                  Alert.alert(
+                    'Room is occupied',
+                    'Changing an occupied room can affect active guests. Continue?',
+                    [
+                      { style: 'cancel', text: 'Cancel' },
+                      {
+                        onPress: () => {
+                          void rooms.updateRoomStatus(room.id, status);
+                        },
+                        text: 'Continue',
+                      },
+                    ],
+                  );
+                  return;
+                }
 
-              void rooms.updateRoomStatus(room.id, status);
-            }}
-          />
-        ) : null}
-
-        {activeTab === 'AVAILABILITY' ? (
-          <AvailabilityTab
-            availability={availability}
-            roomTypes={rooms.roomTypes.filter(
-              (type) => !selectedTypeId || type.id === selectedTypeId,
-            )}
-            protectedBookings={availability.bookings.filter(
-              (booking) => !selectedTypeId || booking.roomTypeId === selectedTypeId,
-            )}
-            onViewBooking={(booking) =>
-              router.push({
-                pathname: '/(app)/bookings/[id]',
-                params: { id: booking.id, readOnly: 'true' },
-              })
-            }
-            isSubmitting={rooms.isSubmitting}
-            manualBookings={rooms.manualBookings}
-            rooms={rooms.rooms}
-            onAdd={() => setManualBookingFormVisible(true)}
-            onRemove={(booking) => {
-              Alert.alert(
-                'Remove offline booking?',
-                `Room ${booking.roomNumber} will become available again for ${booking.checkInDate} to ${booking.checkOutDate}.`,
-                [
-                  { style: 'cancel', text: 'Keep booking' },
-                  {
-                    onPress: () => {
-                      void rooms.deleteManualBooking(booking.id);
-                    },
-                    style: 'destructive',
-                    text: 'Remove booking',
-                  },
-                ],
-              );
-            }}
-          />
+                void rooms.updateRoomStatus(room.id, status);
+              }}
+            />
+          </>
         ) : null}
 
         {activeTab === 'GALLERY' ? (
@@ -417,19 +306,6 @@ export function RoomManagementScreen() {
         ) : null}
       </ScrollView>
 
-      <DateRangeModal
-        initialFrom={stay.from}
-        initialTo={stay.to}
-        requireRange
-        title="Choose stay dates"
-        hint="Choose check-in and a later check-out to check live availability."
-        visible={datePickerVisible}
-        onCancel={() => setDatePickerVisible(false)}
-        onApply={(from, to) => {
-          setStay({ from, to });
-          setDatePickerVisible(false);
-        }}
-      />
       <RoomTypeModal
         errorMessage={rooms.errorMessage}
         initial={editingRoomType}
@@ -466,11 +342,9 @@ export function RoomManagementScreen() {
         }}
       />
       <ManualBookingModal
-        initialFrom={stay.from}
-        initialTo={stay.to}
         errorMessage={rooms.errorMessage}
         isSubmitting={rooms.isSubmitting}
-        rooms={rooms.rooms.filter((room) => !selectedTypeId || room.roomTypeId === selectedTypeId)}
+        rooms={rooms.rooms}
         visible={manualBookingFormVisible}
         onClose={() => setManualBookingFormVisible(false)}
         onSubmit={(roomId, input) => {
@@ -773,106 +647,25 @@ function RoomCard({
   );
 }
 
-function AvailabilityTab({
-  availability,
-  roomTypes,
-  isSubmitting,
-  manualBookings,
+function ManualBookings({
+  bookings,
+  canAdd,
+  disabled,
   onAdd,
   onRemove,
-  rooms,
-  protectedBookings,
-  onViewBooking,
 }: {
-  availability: ReturnType<typeof useDateAvailability>;
-  roomTypes: RoomType[];
-  isSubmitting: boolean;
-  manualBookings: ManualBookingBlock[];
+  bookings: ManualBookingBlock[];
+  canAdd: boolean;
+  disabled: boolean;
   onAdd: () => void;
   onRemove: (booking: ManualBookingBlock) => void;
-  rooms: Room[];
-  protectedBookings: ProtectedAvailabilityBooking[];
-  onViewBooking: (booking: ProtectedAvailabilityBooking) => void;
 }) {
   return (
     <View style={styles.section}>
-      <Text variant="titleMedium">Rooms by category</Text>
-      <Text style={{ color: ownerColors.muted }} variant="bodySmall">
-        Available for your selected dates is checked with live inventory. Room badges show current
-        physical status.
-      </Text>
-      {availability.isLoading ? <ActivityIndicator /> : null}
-      <FormErrorBanner message={availability.errorMessage} />
-      {protectedBookings.map((booking) => (
-        <Card key={booking.id} mode="outlined" style={styles.card}>
-          <Card.Content style={styles.cardContent}>
-            <Text variant="titleMedium">Tuljai Stays · {booking.bookingCode}</Text>
-            <Text>
-              {booking.checkInDate} – {booking.checkOutDate} · {booking.status.replaceAll('_', ' ')}
-            </Text>
-            <Text>
-              Protected reservation. Manage manual inventory without changing this booking.
-            </Text>
-            <Button
-              mode="contained-tonal"
-              icon="eye-outline"
-              onPress={() => onViewBooking(booking)}
-            >
-              View Booking
-            </Button>
-          </Card.Content>
-        </Card>
-      ))}
-      {roomTypes.map((type) => (
-        <Card key={type.id} mode="outlined" style={styles.card}>
-          <Card.Content style={styles.cardContent}>
-            <Text variant="titleMedium">{type.name}</Text>
-            <Text style={{ color: ownerColors.muted }} variant="bodySmall">
-              Total: {rooms.filter((room) => room.roomTypeId === type.id).length} ·{' '}
-              {type.isActive
-                ? `Available for selected dates: ${availability.isLoading ? 'Checking…' : (availability.data[type.id]?.availableRoomCount ?? 'Not verified')}`
-                : 'Inactive category'}
-            </Text>
-            {rooms
-              .filter((room) => room.roomTypeId === type.id)
-              .map((room) => (
-                <View key={room.id} style={styles.roomRow}>
-                  <Text style={{ flex: 1 }} variant="bodyMedium">
-                    Room {room.roomNumber}
-                  </Text>
-                  <StatusBadge
-                    label={formatStatus(room.status)}
-                    tone={
-                      room.status === 'AVAILABLE'
-                        ? 'success'
-                        : room.status === 'OCCUPIED'
-                          ? 'danger'
-                          : 'warning'
-                    }
-                  />
-                </View>
-              ))}
-          </Card.Content>
-        </Card>
-      ))}
-      <Text variant="titleMedium">Current room status</Text>
-      <Text style={{ color: ownerColors.muted }} variant="bodySmall">
-        Open the Rooms tab above to update a room, housekeeping note or maintenance status.
-      </Text>
-      <Button disabled={rooms.length === 0} icon="calendar-plus" mode="contained" onPress={onAdd}>
+      <Button disabled={disabled || !canAdd} icon="calendar-plus" mode="outlined" onPress={onAdd}>
         Add Manual Booking
       </Button>
-      <Text variant="bodyMedium">
-        Record phone or walk-in bookings here. The selected room is blocked for those nights in live
-        pilgrim availability.
-      </Text>
-      {manualBookings.length === 0 ? (
-        <EmptyState
-          title="No offline bookings"
-          description="Bookings received outside the app will appear here."
-        />
-      ) : null}
-      {manualBookings.map((booking) => (
+      {bookings.map((booking) => (
         <Card key={booking.id} mode="outlined" style={styles.card}>
           <Card.Content style={styles.cardContent}>
             <View style={styles.cardHeader}>
@@ -889,7 +682,7 @@ function AvailabilityTab({
             </Text>
             {booking.notes ? <Text variant="bodySmall">{booking.notes}</Text> : null}
             <Button
-              disabled={isSubmitting}
+              disabled={disabled}
               icon="calendar-remove"
               mode="outlined"
               textColor="#B3261E"
@@ -1193,8 +986,6 @@ function RoomModal({
 }
 
 function ManualBookingModal({
-  initialFrom,
-  initialTo,
   errorMessage,
   isSubmitting,
   onClose,
@@ -1202,8 +993,6 @@ function ManualBookingModal({
   rooms,
   visible,
 }: {
-  initialFrom: string;
-  initialTo: string;
   errorMessage: string | null;
   isSubmitting: boolean;
   onClose: () => void;
@@ -1223,16 +1012,18 @@ function ManualBookingModal({
   const [roomId, setRoomId] = useState(rooms[0]?.id ?? '');
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
-  const [checkInDate, setCheckInDate] = useState(toDateInput(new Date()));
-  const [checkOutDate, setCheckOutDate] = useState(toDateInput(new Date(Date.now() + 86_400_000)));
+  const [checkInDate, setCheckInDate] = useState(() => indiaDateKey());
+  const [checkOutDate, setCheckOutDate] = useState(() =>
+    indiaDateKey(new Date(Date.now() + 86_400_000)),
+  );
   const [notes, setNotes] = useState('');
   const normalizedPhone = normalizeIndianPhone(guestPhone);
   useEffect(() => {
     if (visible) {
-      setCheckInDate(initialFrom);
-      setCheckOutDate(initialTo);
+      setCheckInDate(indiaDateKey());
+      setCheckOutDate(indiaDateKey(new Date(Date.now() + 86_400_000)));
     }
-  }, [visible, initialFrom, initialTo]);
+  }, [visible]);
   const datesValid =
     /^\d{4}-\d{2}-\d{2}$/u.test(checkInDate) &&
     /^\d{4}-\d{2}-\d{2}$/u.test(checkOutDate) &&
@@ -1604,13 +1395,6 @@ function normalizeIndianPhone(value: string): string | null {
   return /^[6-9]\d{9}$/u.test(nationalDigits) ? `+91${nationalDigits}` : null;
 }
 
-function toDateInput(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
 function slugify(value: string): string {
   return value
     .trim()
@@ -1620,25 +1404,6 @@ function slugify(value: string): string {
 }
 
 const styles = StyleSheet.create({
-  dateRow: { flexDirection: 'row', gap: 10 },
-  dateCard: {
-    flex: 1,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: ownerColors.border,
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    gap: 6,
-    minHeight: 72,
-  },
-  roomRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: ownerColors.border,
-    paddingTop: 12,
-  },
   card: {
     borderRadius: radius.sm,
   },

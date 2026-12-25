@@ -70,7 +70,12 @@ export interface OwnerFinancePage {
 export type OwnerFinanceSummary = Pick<
   OwnerFinancePage,
   'lodgeName' | 'summary' | 'balance' | 'reconciliation'
->;
+> & {
+  dashboard?: {
+    todayRevenue: { online: string; atLodge: string; refunds: string; net: string };
+    fullOnlineCommissionPending: string;
+  };
+};
 export interface CommissionPaymentRecord {
   id: string;
   ownerId: string;

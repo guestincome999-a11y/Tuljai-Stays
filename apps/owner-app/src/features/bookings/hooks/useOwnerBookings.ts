@@ -31,6 +31,7 @@ export interface OwnerBookingsFilters {
   checkOutFrom?: string;
   checkOutTo?: string;
   date?: string;
+  limit?: number;
   order?: 'asc' | 'desc';
   payment?: 'PAY_AT_LODGE' | 'PREPAID';
 }
@@ -51,8 +52,17 @@ export function useOwnerBookings(
   status: BookingStatus | null,
   filters: OwnerBookingsFilters = {},
 ) {
-  const { checkInFrom, checkInTo, checkOutFrom, checkOutTo, date, order, payment, search } =
-    filters;
+  const {
+    checkInFrom,
+    checkInTo,
+    checkOutFrom,
+    checkOutTo,
+    date,
+    limit = PAGE_SIZE,
+    order,
+    payment,
+    search,
+  } = filters;
   const requestRevision = useRef(0);
   const { isOffline } = useConnectivity();
   const realtime = useRealtime();
@@ -65,7 +75,7 @@ export function useOwnerBookings(
       checkOutFrom,
       checkOutTo,
       date,
-      limit: PAGE_SIZE,
+      limit,
       lodgeId: lodgeId ?? undefined,
       order,
       page,
@@ -79,6 +89,7 @@ export function useOwnerBookings(
       checkOutFrom,
       checkOutTo,
       date,
+      limit,
       lodgeId,
       order,
       payment,

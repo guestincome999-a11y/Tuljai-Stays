@@ -5,6 +5,7 @@ import type {
   CommissionHistoryPage,
   CommissionPaymentRecord,
   OwnerFinancePage,
+  OwnerFinanceSummary,
   RevenueSettlementDetail,
 } from '@tuljai/types';
 
@@ -114,7 +115,7 @@ export class OwnerFinanceService {
     user: AuthenticatedUser,
     query: FinanceQuery,
     summaryOnly = false,
-  ): Promise<OwnerFinancePage> {
+  ): Promise<OwnerFinancePage & Pick<OwnerFinanceSummary, 'dashboard'>> {
     await this.access.assertCanManageLodge(user, lodgeId);
     financeRange(query);
     const filters = Object.assign(new FinancialQueryDto(), {
@@ -146,7 +147,7 @@ export class OwnerFinanceService {
       `),
       summaryOnly ? Promise.resolve({ items: [], totalItems: 0 }) : this.ownerPayments(lodgeId, user),
     ]);
-    const details: OwnerFinancePage = report;
+    const details = report;
     // Checkout also collects the separately payable portion of new partial bookings.
     // Pending includes online commission awaiting a revenue deduction as well.
     return {

@@ -82,6 +82,14 @@ test('PostgreSQL owner revenue, commission, partial payment, receipt and admin r
         await db.paymentCollection.update({where:{id:collection.id},data:{status:'REFUNDED'}});
         assert.equal((await finance.owner(lodge.id,actor,{})).reconciliation.status,'VERIFIED');
       });
+      await t.test('dashboard uses receipt dates, subtracts refunds, and isolates pending full-online commission', async () => {
+        const summary = await controller.summary(lodge.id, actor);
+        assert.deepEqual(summary.dashboard, {
+          todayRevenue: { online: '13500.00', atLodge: '2000.00', refunds: '9000.00', net: '6500.00' },
+          fullOnlineCommissionPending: '675.00',
+        });
+        assert.equal(Number(summary.balance.payable), 300);
+      });
       await t.test('configuration changes preserve historical commission rates and report values',async()=>{
         await sql.query('UPDATE lodge_commission_settings SET commission_rate_percent=25 WHERE lodge_id=$1',[lodge.id]);
         const page=await finance.owner(lodge.id,actor,{});assert.equal(Number(page.summary.commission),975);
