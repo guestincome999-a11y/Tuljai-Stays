@@ -35,6 +35,7 @@ export const secureTokenStore = {
       return getWebSessionStorage()?.getItem(ACCESS_TOKEN_KEY) ?? cachedAccessToken;
     }
 
+    if (cachedAccessToken) return cachedAccessToken;
     cachedAccessToken = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
     return cachedAccessToken;
   },

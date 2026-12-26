@@ -83,7 +83,7 @@ export class BookingAvailabilityService {
           ...overlap,
           roomId: null,
           status: 'ACTIVE',
-          OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
+          expiresAt: { gt: new Date() },
         },
       }),
     ]);
@@ -109,8 +109,12 @@ export class BookingAvailabilityService {
   ): Promise<AvailabilityResponse> {
     const { checkInDate, checkOutDate } = this.parseDateRange(checkInDateValue, checkOutDateValue);
     const roomType = await (options.db ?? this.prisma).roomType.findFirst({
-      include: {
-        lodge: true,
+      select: {
+        basePrice: true,
+        festivalPrice: true,
+        lodge: {
+          select: { deletedAt: true, isActive: true, status: true, verificationStatus: true },
+        },
       },
       where: {
         deletedAt: null,
@@ -239,7 +243,7 @@ export class BookingAvailabilityService {
       where: {
         checkInDate: { lt: input.checkOutDate },
         checkOutDate: { gt: input.checkInDate },
-        OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
+        expiresAt: { gt: new Date() },
         id: input.excludeLockId ? { not: input.excludeLockId } : undefined,
         lodgeId: input.lodgeId,
         roomId: null,
@@ -284,7 +288,7 @@ export class BookingAvailabilityService {
           ...overlap,
           id: input.excludeLockId ? { not: input.excludeLockId } : undefined,
           status: 'ACTIVE',
-          OR: [{ expiresAt: { gt: new Date() } }, { paymentProtected: true }],
+          expiresAt: { gt: new Date() },
         },
       },
       availability: {

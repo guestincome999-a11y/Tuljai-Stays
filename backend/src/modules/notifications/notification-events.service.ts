@@ -93,6 +93,7 @@ export class NotificationEventsService {
       await this.notificationsService.create({
         body: `New booking request ${booking.bookingCode}`,
         bookingId: booking.id,
+        dedupeKey: ['booking-request', booking.id, owner.userId].join(':'),
         data: payload,
         lodgeId: booking.lodgeId,
         priority: 'HIGH',
@@ -113,6 +114,7 @@ export class NotificationEventsService {
       await this.notificationsService.create({
         body: `Your booking request ${booking.bookingCode} has been sent to the lodge owner.`,
         bookingId: booking.id,
+        dedupeKey: ['booking-request', booking.id, booking.pilgrimUserId].join(':'),
         data: payload,
         lodgeId: booking.lodgeId,
         priority: 'NORMAL',

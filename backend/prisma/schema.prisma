@@ -845,6 +845,18 @@ model BookingLock {
   @@map("booking_locks")
 }
 
+model CheckoutRequest {
+  pilgrimUserId String @map("pilgrim_user_id") @db.Uuid
+  key           String
+  lockCode      String @map("lock_code")
+  onlineOrderId String? @map("online_order_id")
+  partialOrderId String? @map("partial_order_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@id([pilgrimUserId, key])
+  @@map("checkout_requests")
+}
+
 model BookingHistory {
   id          String         @id @default(uuid()) @db.Uuid
   bookingId   String         @map("booking_id") @db.Uuid
@@ -1425,12 +1437,17 @@ model CommissionPaymentItem {
 model PaymentIntent {
   id                String   @id @default(uuid()) @db.Uuid
   referenceNumber   String   @unique @default(dbgenerated("((nextval('payment_reference_seq'::regclass))::text)")) @map("reference_number")
-  lockCode          String   @unique @map("lock_code")
+  lockCode          String   @map("lock_code")
   pilgrimUserId     String   @map("pilgrim_user_id") @db.Uuid
   providerOrderId   String   @unique @map("provider_order_id")
   providerPaymentId String?  @unique @map("provider_payment_id")
   amount            Decimal  @db.Decimal(10, 2)
   currency          String   @default("INR")
+  paymentSnapshot   Json?    @map("payment_snapshot")
+  checkoutRequestKey String? @map("checkout_request_key")
+  orderRequestReference String? @unique @map("order_request_reference")
+  supersededAt DateTime? @map("superseded_at")
+  verifiedAt DateTime? @map("verified_at")
   guestDetails      Json?    @map("guest_details")
   bookingId         String?  @map("booking_id") @db.Uuid
   status            String   @default("PENDING")
@@ -1449,6 +1466,8 @@ model PaymentIntent {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
+  @@unique([lockCode, checkoutRequestKey])
+  @@index([lockCode, createdAt(sort: Desc)])
   @@index([status, nextCheckAt])
   @@index([status, updatedAt], map: "payment_intents_status_updated_at_idx")
   @@index([bookingId])

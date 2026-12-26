@@ -23,6 +23,7 @@ const {
   createIdempotentPaymentOrder,
 } = require('../src/modules/payments/payment-order-idempotency.ts');
 const { PaymentsService } = require('../src/modules/payments/payments.service.ts');
+const { RefundsService } = require('../src/modules/payments/refunds.service.ts');
 const { RoomsService } = require('../src/modules/rooms/rooms.service.ts');
 
 test(
@@ -76,6 +77,8 @@ test(
           throw new Error(`Migration ${entry.name} failed: ${error.message}`, { cause: error });
         }
       }
+      await connection.query(`UPDATE system_settings SET value=jsonb_set(value,'{fullOnlineEnabled}','true')
+        WHERE key='payment_configuration'`);
       const config = { get: (_key, fallback) => fallback };
       const notifications = new Proxy({}, { get: () => async () => undefined });
       const access = {
@@ -94,6 +97,7 @@ test(
           notifications,
           client,
         );
+      const runDate = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
       const a = service(db);
       const b = service(db2);
       async function fixture(roomCount = 2) {
@@ -133,8 +137,8 @@ test(
             roomTypeId: roomType.id,
             pilgrimUserId: user.id,
             lockCode: randomUUID(),
-            checkInDate: new Date('2026-12-01'),
-            checkOutDate: new Date('2026-12-03'),
+            checkInDate: new Date(runDate(3)),
+            checkOutDate: new Date(runDate(5)),
             expiresAt: new Date(Date.now() + 600_000),
             providerOrderId: `order_${randomUUID()}`,
             orderAmount: 2000,
@@ -307,25 +311,36 @@ test(
       );
 
       await t.test(
-        'two distinct payment attempts competing for the last room never oversell',
+        'a late capture cannot take the last room from a different pilgrim’s live hold',
         async () => {
           const f = await fixture(1);
+          const otherUser = { ...f.user, id: (await db.user.create({ data: {} })).id };
           const other = await db.bookingLock.create({
             data: {
               lodgeId: f.lodge.id,
               roomTypeId: f.roomType.id,
-              pilgrimUserId: f.user.id,
+              pilgrimUserId: otherUser.id,
               lockCode: randomUUID(),
               checkInDate: f.lock.checkInDate,
               checkOutDate: f.lock.checkOutDate,
-              expiresAt: f.lock.expiresAt,
+              expiresAt: new Date(0),
+              status: 'EXPIRED',
               providerOrderId: `order_${randomUUID()}`,
               orderAmount: 2000,
             },
           });
+          await db.paymentIntent.create({
+            data: {
+              lockCode: other.lockCode,
+              pilgrimUserId: otherUser.id,
+              providerOrderId: other.providerOrderId,
+              amount: 2000,
+              guestDetails: { ...f.dto, lockCode: other.lockCode },
+            },
+          });
           const results = await Promise.allSettled([
             a.createPrepaidBooking(f.dto, f.user, f.payment),
-            b.createPrepaidBooking({ ...f.dto, lockCode: other.lockCode }, f.user, {
+            b.createPrepaidBooking({ ...f.dto, lockCode: other.lockCode }, otherUser, {
               ...f.payment,
               providerOrderId: other.providerOrderId,
               providerPaymentId: `pay_${randomUUID()}`,
@@ -399,7 +414,7 @@ test(
             payments.reconcileOrder(f.payment.providerOrderId),
           ]);
           const intent = await db.paymentIntent.findUnique({
-            where: { lockCode: f.lock.lockCode },
+            where: { providerOrderId: f.payment.providerOrderId },
           });
           assert.equal(intent.status, 'CONFIRMED');
           assert.equal(intent.guestDetails, null);
@@ -413,7 +428,7 @@ test(
         await db.roomPricing.create({
           data: {
             roomTypeId: f.roomType.id,
-            date: new Date('2026-12-02'),
+            date: new Date(runDate(4)),
             price: new Prisma.Decimal('2500.25'),
             priceType: 'FESTIVAL',
           },
@@ -430,21 +445,17 @@ test(
         const f = await fixture(1);
         await db.bookingLock.update({ where: { id: f.lock.id }, data: { status: 'RELEASED' } });
         const locks = (client) =>
-          new BookingLocksService(
-            { create: async () => undefined },
-            new BookingAvailabilityService(client),
-            config,
-            client,
-          );
+          new BookingLocksService(new BookingAvailabilityService(client), config, client);
         const dto = {
           lodgeId: f.lodge.id,
           roomTypeId: f.roomType.id,
-          checkInDate: '2026-12-01',
-          checkOutDate: '2026-12-03',
+          checkInDate: runDate(3),
+          checkOutDate: runDate(5),
         };
+        const other = { ...f.user, id: (await db.user.create({ data: {} })).id };
         const results = await Promise.allSettled([
           locks(db).createLock(dto, f.user),
-          locks(db2).createLock(dto, f.user),
+          locks(db2).createLock(dto, other),
         ]);
         assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
       });
@@ -483,8 +494,8 @@ test(
           rooms.createManualBooking(
             room.id,
             {
-              checkInDate: '2026-12-01',
-              checkOutDate: '2026-12-03',
+              checkInDate: runDate(3),
+              checkOutDate: runDate(5),
               guestName: 'Synthetic guest',
               guestPhone: '+919999999999',
             },
@@ -538,7 +549,7 @@ test(
         'legacy booking-first verification is idempotent across connections',
         async () => {
           const f = await fixture();
-          await db.paymentIntent.delete({ where: { lockCode: f.lock.lockCode } });
+          await db.paymentIntent.delete({ where: { providerOrderId: f.payment.providerOrderId } });
           await db.bookingLock.update({
             where: { id: f.lock.id },
             data: { providerOrderId: null },
@@ -632,8 +643,8 @@ test(
               await new BookingAvailabilityService(db2).getAvailability(
                 f.lodge.id,
                 f.roomType.id,
-                '2026-12-01',
-                '2026-12-03',
+                runDate(3),
+                runDate(5),
                 { excludeLockId: f.lock.id },
               )
             ).availableRoomCount,
@@ -704,8 +715,8 @@ test(
           await new BookingAvailabilityService(measured).getAvailability(
             f.lodge.id,
             f.roomType.id,
-            '2026-12-01',
-            '2026-12-03',
+            runDate(3),
+            runDate(5),
             { excludeLockId: f.lock.id },
           );
           const after = queries;
@@ -737,8 +748,8 @@ test(
             await new baseline.exports.BookingAvailabilityService(measured).getAvailability(
               f.lodge.id,
               f.roomType.id,
-              '2026-12-01',
-              '2026-12-03',
+              runDate(3),
+              runDate(5),
               { excludeLockId: f.lock.id },
             );
             before = queries;
@@ -754,7 +765,7 @@ test(
         'historical holds are backfilled without inventing guests; captured funds require review',
         async () => {
           const f = await fixture();
-          await db.paymentIntent.delete({ where: { lockCode: f.lock.lockCode } });
+          await db.paymentIntent.delete({ where: { providerOrderId: f.payment.providerOrderId } });
           const migration = readFileSync(
             new URL(
               '../prisma/migrations/20261028180000_payment_recovery/migration.sql',
@@ -793,7 +804,7 @@ test(
       );
 
       await t.test(
-        'a verified failed gateway order releases its hold and explicitly allows a fresh checkout',
+        'payment status reads verified local state and failure leaves the shared hold reusable',
         async () => {
           const f = await fixture();
           const gateway = {
@@ -817,13 +828,18 @@ test(
             ],
           };
           const payments = new PaymentsService({}, a, db, gateway, notifications, notifications);
+          assert.equal(
+            (await payments.paymentStatus(f.payment.providerOrderId, f.user)).status,
+            'PENDING',
+          );
+          await payments.reconcileOrder(f.payment.providerOrderId);
           const status = await payments.paymentStatus(f.payment.providerOrderId, f.user);
           assert.equal(status.status, 'FAILED');
           assert.equal(status.newCheckoutAllowed, true);
           assert.equal(status.retryCheckout, null);
           assert.equal(
             (await db.bookingLock.findUnique({ where: { id: f.lock.id } })).status,
-            'EXPIRED',
+            'ACTIVE',
           );
           assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 0);
         },
@@ -869,7 +885,7 @@ test(
           assert.equal(status.status, 'CONFIRMED');
           assert.equal(status.retryCheckout, null);
           const intent = await db.paymentIntent.findUnique({
-            where: { lockCode: f.lock.lockCode },
+            where: { providerOrderId: f.payment.providerOrderId },
           });
           assert.equal(intent.providerPaymentId, f.payment.providerPaymentId);
           assert.equal(await db.booking.count({ where: { sourceLockId: f.lock.id } }), 1);
@@ -880,7 +896,13 @@ test(
         async () => {
           const f = await fixture();
           const booking = await a.createPrepaidBooking(f.dto, f.user, f.payment);
-          await db.booking.update({ where: { id: booking.id }, data: { guestName: 'अनघा पाटील' } });
+          await db.booking.update({
+            where: { id: booking.id },
+            data: {
+              guestName:
+                'ÃƒÂ Ã‚Â¤Ã¢â‚¬Â¦ÃƒÂ Ã‚Â¤Ã‚Â¨ÃƒÂ Ã‚Â¤Ã‹Å“ÃƒÂ Ã‚Â¤Ã‚Â¾ ÃƒÂ Ã‚Â¤Ã‚ÂªÃƒÂ Ã‚Â¤Ã‚Â¾ÃƒÂ Ã‚Â¤Ã…Â¸ÃƒÂ Ã‚Â¥Ã¢â€šÂ¬ÃƒÂ Ã‚Â¤Ã‚Â²',
+            },
+          });
           const owner = await db.user.create({ data: { roles: ['OWNER'] } });
           const view = await a.getBookingById(booking.id, {
             id: owner.id,
@@ -899,7 +921,7 @@ test(
         'concurrent order creation reuses one durable order and rejects expired holds',
         async () => {
           const f = await fixture();
-          await db.paymentIntent.delete({ where: { lockCode: f.lock.lockCode } });
+          await db.paymentIntent.delete({ where: { providerOrderId: f.payment.providerOrderId } });
           await db.bookingLock.update({
             where: { id: f.lock.id },
             data: { providerOrderId: null, orderAmount: null },
@@ -923,7 +945,7 @@ test(
           };
           const makePayments = (client, bookings) =>
             new PaymentsService(
-              new BookingLocksService({}, new BookingAvailabilityService(client), config, client),
+              new BookingLocksService(new BookingAvailabilityService(client), config, client),
               bookings,
               client,
               gateway,
@@ -1005,8 +1027,8 @@ test(
         'festival quote, Razorpay order, booking, collection and pay-at-lodge totals reconcile',
         async () => {
           for (const [key, value] of [
-            ['festival_start_date', '2026-12-02'],
-            ['festival_end_date', '2026-12-02'],
+            ['festival_start_date', runDate(4)],
+            ['festival_end_date', runDate(4)],
           ]) {
             await db.systemSetting.upsert({
               where: { key },
@@ -1021,7 +1043,7 @@ test(
             update: { enabled: true },
           });
           await db.roomType.update({ where: { id: f.roomType.id }, data: { festivalPrice: 2500 } });
-          await db.paymentIntent.delete({ where: { lockCode: f.lock.lockCode } });
+          await db.paymentIntent.delete({ where: { providerOrderId: f.payment.providerOrderId } });
           await db.bookingLock.update({
             where: { id: f.lock.id },
             data: { providerOrderId: null, orderAmount: null },
@@ -1032,8 +1054,8 @@ test(
           const quote = await new BookingAvailabilityService(db).getAvailability(
             f.lodge.id,
             f.roomType.id,
-            '2026-12-01',
-            '2026-12-03',
+            runDate(3),
+            runDate(5),
             { excludeLockId: f.lock.id },
           );
           assert.equal(quote.priceSummary.totalAmount, '3500');
@@ -1057,7 +1079,7 @@ test(
             }),
           };
           const payments = new PaymentsService(
-            new BookingLocksService({}, new BookingAvailabilityService(db), config, db),
+            new BookingLocksService(new BookingAvailabilityService(db), config, db),
             a,
             db,
             gateway,
@@ -1110,6 +1132,7 @@ test(
             notifications,
             notifications,
           );
+          await payments.reconcileOrder(f.payment.providerOrderId);
           const status = await payments.paymentStatus(f.payment.providerOrderId, f.user);
           assert.equal(status.status, 'RECOVERY_REQUIRED');
           assert.equal(status.retryCheckout, null);
@@ -1121,12 +1144,12 @@ test(
           const f = await fixture(1);
           await db.bookingLock.update({ where: { id: f.lock.id }, data: { status: 'RELEASED' } });
           const locks = (client) =>
-            new BookingLocksService({}, new BookingAvailabilityService(client), config, client);
+            new BookingLocksService(new BookingAvailabilityService(client), config, client);
           const dto = {
             lodgeId: f.lodge.id,
             roomTypeId: f.roomType.id,
-            checkInDate: '2026-12-01',
-            checkOutDate: '2026-12-03',
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
           };
           const key = randomUUID();
           const [first, replay] = await Promise.all([
@@ -1141,11 +1164,11 @@ test(
             1,
           );
           await assert.rejects(
-            locks(db).createLock({ ...dto, checkOutDate: '2026-12-04' }, f.user, key),
-            /different booking details/,
+            locks(db).createLock({ ...dto, checkOutDate: runDate(6) }, f.user, key),
+            /different stay/,
           );
           await locks(db).releaseLock(first.lockCode, f.user);
-          await assert.rejects(locks(db).createLock(dto, f.user, key), /checkout attempt ended/);
+          await assert.rejects(locks(db).createLock(dto, f.user, key), /Checkout expired/);
         },
       );
 
@@ -1169,7 +1192,7 @@ test(
           };
           const payments = (client) =>
             new PaymentsService(
-              new BookingLocksService({}, new BookingAvailabilityService(client), config, client),
+              new BookingLocksService(new BookingAvailabilityService(client), config, client),
               service(client),
               client,
               provider,
@@ -1179,8 +1202,8 @@ test(
           const dto = {
             lodgeId: f.lodge.id,
             roomTypeId: f.roomType.id,
-            checkInDate: '2026-12-01',
-            checkOutDate: '2026-12-03',
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
           };
           const key = randomUUID();
           await assert.rejects(payments(db).createPrepaidHold(dto, f.user, key), /Gateway timeout/);
@@ -1380,8 +1403,8 @@ test(
             reason: 'Emergency closure',
             detail: 'Close new intake while preserving arrivals',
             expectedUpdatedAt: current.updatedAt.toISOString(),
-            checkInDate: '2026-12-01',
-            checkOutDate: '2026-12-03',
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
           };
           const results = await Promise.all([
             ops.updateLodge(f.lodge.id, dto, f.user.id),
@@ -1405,18 +1428,18 @@ test(
           assert.ok(
             !(await otherCatalog.listLodges({})).items.some((item) => item.id === f.lodge.id),
           );
-          const locks = new BookingLocksService({}, availability, config, db);
+          const locks = new BookingLocksService(availability, config, db);
           await assert.rejects(
             locks.createLock(
               {
                 lodgeId: f.lodge.id,
                 roomTypeId: f.roomType.id,
-                checkInDate: '2026-12-01',
-                checkOutDate: '2026-12-03',
+                checkInDate: runDate(3),
+                checkOutDate: runDate(5),
               },
               f.user,
             ),
-            /not available/,
+            /not available|no longer available/,
           );
           current = await db.lodge.findUniqueOrThrow({ where: { id: f.lodge.id } });
           await db.room.updateMany({
@@ -1490,8 +1513,8 @@ test(
           const dto = {
             enabled: true,
             name: 'Navratri Operations',
-            startDate: '2026-12-01',
-            endDate: '2026-12-10',
+            startDate: runDate(3),
+            endDate: runDate(12),
             reason: 'Activate tested festival policies',
             expectedUpdatedAt: flag?.updatedAt.toISOString() ?? '',
           };
@@ -1522,7 +1545,13 @@ test(
         await db.bookingLock.update({ where: { id: f.lock.id }, data: { status: 'RELEASED' } });
         const lockServices = [db, db2].map(
           (client) =>
-            new BookingLocksService({}, new BookingAvailabilityService(client), config, client),
+            new BookingLocksService(new BookingAvailabilityService(client), config, client),
+        );
+        const users = await Promise.all(
+          Array.from({ length: 30 }, async () => ({
+            ...f.user,
+            id: (await db.user.create({ data: {} })).id,
+          })),
         );
         const results = await Promise.allSettled(
           Array.from({ length: 30 }, (_, index) =>
@@ -1530,10 +1559,10 @@ test(
               {
                 lodgeId: f.lodge.id,
                 roomTypeId: f.roomType.id,
-                checkInDate: '2026-12-01',
-                checkOutDate: '2026-12-03',
+                checkInDate: runDate(3),
+                checkOutDate: runDate(5),
               },
-              f.user,
+              users[index],
               `festival_stress_${index.toString().padStart(4, '0')}`,
             ),
           ),
@@ -1544,8 +1573,8 @@ test(
           1,
         );
         const counts = await new BookingAvailabilityService(db).lodgeAvailableCounts(
-          new Date('2026-12-01'),
-          new Date('2026-12-03'),
+          new Date(runDate(3)),
+          new Date(runDate(5)),
           [f.lodge.id],
         );
         assert.equal(counts.get(f.lodge.id) ?? 0, 0);
@@ -1589,8 +1618,8 @@ test(
                 reason: 'Maintenance',
                 detail: 'Serialize with inventory writer',
                 expectedUpdatedAt: current.updatedAt.toISOString(),
-                checkInDate: '2026-12-01',
-                checkOutDate: '2026-12-03',
+                checkInDate: runDate(3),
+                checkOutDate: runDate(5),
               },
               f.user.id,
             )
@@ -1606,63 +1635,56 @@ test(
           await writer;
           await closure;
           await assert.rejects(
-            new BookingLocksService({}, new BookingAvailabilityService(db), config, db).createLock(
+            new BookingLocksService(new BookingAvailabilityService(db), config, db).createLock(
               {
                 lodgeId: f.lodge.id,
                 roomTypeId: f.roomType.id,
-                checkInDate: '2026-12-01',
-                checkOutDate: '2026-12-03',
+                checkInDate: runDate(3),
+                checkOutDate: runDate(5),
               },
               f.user,
             ),
-            /not available/,
+            /not available|no longer available/,
           );
         },
       );
       await t.test(
-        'protected pending hold survives expiry and blocks a fresh checkout on another connection',
+        'a protected order stays pending while an expired hold frees the room',
         async () => {
           const f = await fixture(1);
           await db.bookingLock.update({
             where: { id: f.lock.id },
             data: { paymentProtected: true, expiresAt: new Date(0) },
           });
-          const locks = new BookingLocksService(
-            {},
-            new BookingAvailabilityService(db2),
-            config,
-            db2,
-          );
+          const locks = new BookingLocksService(new BookingAvailabilityService(db2), config, db2);
           await locks.expireLocks();
           assert.equal(
             (await db.bookingLock.findUniqueOrThrow({ where: { id: f.lock.id } })).status,
-            'ACTIVE',
+            'EXPIRED',
           );
-          assert.equal(await locks.releaseLock(f.lock.lockCode, f.user), false);
-          const availability = await new BookingAvailabilityService(db2).getAvailability(
-            f.lodge.id,
-            f.roomType.id,
-            '2026-12-01',
-            '2026-12-03',
+          const next = await locks.createLock(
+            {
+              lodgeId: f.lodge.id,
+              roomTypeId: f.roomType.id,
+              checkInDate: runDate(3),
+              checkOutDate: runDate(5),
+            },
+            f.user,
+            'fresh_pending_attempt_1',
           );
-          assert.equal(availability.available, false);
-          await assert.rejects(
-            locks.createLock(
-              {
-                lodgeId: f.lodge.id,
-                roomTypeId: f.roomType.id,
-                checkInDate: '2026-12-01',
-                checkOutDate: '2026-12-03',
-              },
-              f.user,
-              'fresh_pending_attempt_1',
-            ),
-            /still being verified/,
+          assert.notEqual(next.lockCode, f.lock.lockCode);
+          assert.equal(
+            (
+              await db.paymentIntent.findUniqueOrThrow({
+                where: { providerOrderId: f.payment.providerOrderId },
+              })
+            ).status,
+            'PENDING',
           );
         },
       );
       await t.test(
-        'verified failure releases inventory and allows a new checkout without deleting history',
+        'verified failure allows a retry on the same hold without deleting history',
         async () => {
           const f = await fixture(1);
           await db.bookingLock.update({
@@ -1694,7 +1716,6 @@ test(
           const status = await payments.paymentStatus(f.payment.providerOrderId, f.user);
           assert.equal(status.newCheckoutAllowed, true);
           const next = await new BookingLocksService(
-            {},
             new BookingAvailabilityService(db2),
             config,
             db2,
@@ -1702,13 +1723,13 @@ test(
             {
               lodgeId: f.lodge.id,
               roomTypeId: f.roomType.id,
-              checkInDate: '2026-12-01',
-              checkOutDate: '2026-12-03',
+              checkInDate: runDate(3),
+              checkOutDate: runDate(5),
             },
             f.user,
             'fresh_failed_attempt_1',
           );
-          assert.notEqual(next.lockCode, f.lock.lockCode);
+          assert.equal(next.lockCode, f.lock.lockCode);
           assert.equal(
             await db.paymentIntent.count({
               where: { providerOrderId: f.payment.providerOrderId, status: 'FAILED' },
@@ -1718,60 +1739,120 @@ test(
         },
       );
       await t.test(
-        'concurrent checkout preparation permits only one unresolved obligation',
+        'a legacy booking-first pending order never blocks a fresh checkout and cannot take its room',
         async () => {
-          const f = await fixture(2);
-          await db.paymentIntent.update({
-            where: { lockCode: f.lock.lockCode },
-            data: { guestDetails: Prisma.DbNull },
+          const f = await fixture(1);
+          await db.paymentIntent.delete({ where: { providerOrderId: f.payment.providerOrderId } });
+          await db.bookingLock.update({
+            where: { id: f.lock.id },
+            data: { providerOrderId: null, orderAmount: null },
           });
-          const second = await db.bookingLock.create({
-            data: {
-              lodgeId: f.lodge.id,
-              roomTypeId: f.roomType.id,
-              pilgrimUserId: f.user.id,
-              lockCode: randomUUID(),
-              checkInDate: f.lock.checkInDate,
-              checkOutDate: f.lock.checkOutDate,
-              expiresAt: new Date(Date.now() + 600000),
-              providerOrderId: `order_${randomUUID()}`,
-              orderAmount: 2000,
-            },
+          const prior = await a.createBooking(f.dto, f.user);
+          await db.paymentCollection.updateMany({
+            where: { bookingId: prior.id, method: 'ONLINE' },
+            data: { providerOrderId: f.payment.providerOrderId },
           });
           await db.paymentIntent.create({
             data: {
-              lockCode: second.lockCode,
+              bookingId: prior.id,
+              lockCode: 'legacy:' + prior.id,
               pilgrimUserId: f.user.id,
-              providerOrderId: second.providerOrderId,
+              providerOrderId: f.payment.providerOrderId,
               amount: 2000,
             },
           });
-          const prepare = (client) =>
-            new PaymentsService(
-              {},
-              { validatePrepaidGuest: async () => {} },
-              client,
-              {},
-              notifications,
-              notifications,
-            );
-          const results = await Promise.allSettled([
-            prepare(db).preparePrepaidIntent(f.dto, f.user),
-            prepare(db2).preparePrepaidIntent({ ...f.dto, lockCode: second.lockCode }, f.user),
-          ]);
-          assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+          const locks = new BookingLocksService(new BookingAvailabilityService(db2), config, db2);
+          const next = await locks.createLock(
+            {
+              lodgeId: f.lodge.id,
+              roomTypeId: f.roomType.id,
+              checkInDate: runDate(3),
+              checkOutDate: runDate(5),
+            },
+            f.user,
+            randomUUID(),
+          );
           assert.equal(
-            await db.bookingLock.count({
-              where: { pilgrimUserId: f.user.id, paymentProtected: true },
+            (await db.booking.findUniqueOrThrow({ where: { id: prior.id } })).status,
+            'EXPIRED',
+          );
+          const providerPayment = {
+            id: f.payment.providerPaymentId,
+            order_id: f.payment.providerOrderId,
+            amount: f.payment.amount,
+            currency: 'INR',
+            status: 'captured',
+            captured: true,
+          };
+          const gateway = {
+            getOrder: async () => ({
+              id: f.payment.providerOrderId,
+              amount: f.payment.amount,
+              currency: 'INR',
+              amount_paid: f.payment.amount,
+              status: 'paid',
+              attempts: 1,
             }),
+            getOrderPayments: async () => [providerPayment],
+            getPayment: async () => {
+              throw new Error('Already verified by reconciliation');
+            },
+          };
+          const refunds = new RefundsService(db, gateway, {}, {});
+          const payments = new PaymentsService(
+            locks,
+            a,
+            db,
+            gateway,
+            notifications,
+            notifications,
+            refunds,
+          );
+          await payments.reconcileOrder(f.payment.providerOrderId);
+          assert.equal(
+            (await db.bookingRefund.findMany({ where: { bookingId: prior.id } })).length,
             1,
+          );
+          assert.equal(
+            (await db.bookingLock.findUniqueOrThrow({ where: { id: next.id } })).status,
+            'ACTIVE',
+          );
+        },
+      );
+
+      await t.test(
+        'selection replacement is atomic and a replay cannot release the new hold',
+        async () => {
+          const f = await fixture(1);
+          const locks = new BookingLocksService(new BookingAvailabilityService(db2), config, db2);
+          const first = {
+            lodgeId: f.lodge.id,
+            roomTypeId: f.roomType.id,
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
+          };
+          const key = 'repeat_previous_selection';
+          const original = await locks.createLock(first, f.user, key);
+          const next = await locks.createLock(
+            { ...first, checkOutDate: runDate(6) },
+            f.user,
+            'change_selected_dates',
+          );
+          assert.notEqual(original.lockCode, next.lockCode);
+          await assert.rejects(locks.createLock(first, f.user, key), /Checkout expired/);
+          assert.equal(
+            await locks.releaseLock(next.lockCode, { ...f.user, id: randomUUID() }),
+            false,
+          );
+          assert.equal(
+            (await db.bookingLock.findUniqueOrThrow({ where: { id: next.id } })).status,
+            'ACTIVE',
           );
         },
       );
       await t.test(
         'late capture without inventory queues exactly one full refund in the existing ledger',
         async () => {
-          const { RefundsService } = require('../src/modules/payments/refunds.service.ts');
           const f = await fixture(1);
           await db.bookingLock.update({
             where: { id: f.lock.id },
@@ -1814,7 +1895,7 @@ test(
           await payments.reconcileOrder(f.payment.providerOrderId);
           await payments.reconcileOrder(f.payment.providerOrderId);
           const intent = await db.paymentIntent.findUniqueOrThrow({
-            where: { lockCode: f.lock.lockCode },
+            where: { providerOrderId: f.payment.providerOrderId },
           });
           assert.equal(intent.lastError, 'LATE_CAPTURE_REFUND_PENDING');
           const booking = await db.booking.findUniqueOrThrow({ where: { id: intent.bookingId } });
@@ -1834,44 +1915,42 @@ test(
           );
         },
       );
-      await t.test(
-        'verified refunded orders release inventory and remain valid under the deployed status constraint',
-        async () => {
-          const f = await fixture(1);
-          await db.bookingLock.update({
-            where: { id: f.lock.id },
-            data: { paymentProtected: true },
-          });
-          const gateway = {
-            getOrder: async () => ({
-              id: f.payment.providerOrderId,
+      await t.test('verified refunded orders remain separate from live shared holds', async () => {
+        const f = await fixture(1);
+        await db.bookingLock.update({
+          where: { id: f.lock.id },
+          data: { paymentProtected: true },
+        });
+        const gateway = {
+          getOrder: async () => ({
+            id: f.payment.providerOrderId,
+            amount: f.payment.amount,
+            currency: 'INR',
+            amount_paid: f.payment.amount,
+            attempts: 1,
+            status: 'paid',
+          }),
+          getOrderPayments: async () => [
+            {
+              id: f.payment.providerPaymentId,
+              order_id: f.payment.providerOrderId,
               amount: f.payment.amount,
               currency: 'INR',
-              amount_paid: f.payment.amount,
-              attempts: 1,
-              status: 'paid',
-            }),
-            getOrderPayments: async () => [
-              {
-                id: f.payment.providerPaymentId,
-                order_id: f.payment.providerOrderId,
-                amount: f.payment.amount,
-                currency: 'INR',
-                captured: true,
-                status: 'refunded',
-              },
-            ],
-          };
-          const payments = new PaymentsService({}, a, db, gateway, notifications, notifications);
-          const result = await payments.paymentStatus(f.payment.providerOrderId, f.user);
-          assert.equal(result.status, 'REFUNDED');
-          assert.equal(result.newCheckoutAllowed, true);
-          assert.equal(
-            (await db.bookingLock.findUniqueOrThrow({ where: { id: f.lock.id } })).paymentProtected,
-            false,
-          );
-        },
-      );
+              captured: true,
+              status: 'refunded',
+            },
+          ],
+        };
+        const payments = new PaymentsService({}, a, db, gateway, notifications, notifications);
+        await payments.reconcileOrder(f.payment.providerOrderId);
+        const result = await payments.paymentStatus(f.payment.providerOrderId, f.user);
+        assert.equal(result.status, 'REFUNDED');
+        assert.equal(result.newCheckoutAllowed, true);
+        assert.equal(
+          (await db.bookingLock.findUniqueOrThrow({ where: { id: f.lock.id } })).paymentProtected,
+          true,
+        );
+      });
       await t.test(
         'recovery is scoped to the selected obligation and preserves unrelated pending holds',
         async () => {
@@ -1884,13 +1963,13 @@ test(
           const original = {
             lodgeId: f.lodge.id,
             roomTypeId: f.roomType.id,
-            checkInDate: '2026-12-01',
-            checkOutDate: '2026-12-03',
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
           };
           const unrelated = await payments.recoveryReference(f.user, f.payment.providerOrderId, {
             ...original,
-            checkInDate: '2026-12-18',
-            checkOutDate: '2026-12-19',
+            checkInDate: runDate(20),
+            checkOutDate: runDate(21),
           });
           assert.equal(unrelated.orderId, null);
           assert.equal(unrelated.keepSavedReference, true);
@@ -1909,8 +1988,11 @@ test(
             null,
           );
           assert.equal(
-            (await db.paymentIntent.findUniqueOrThrow({ where: { lockCode: f.lock.lockCode } }))
-              .status,
+            (
+              await db.paymentIntent.findUniqueOrThrow({
+                where: { providerOrderId: f.payment.providerOrderId },
+              })
+            ).status,
             'PENDING',
           );
           assert.equal(
@@ -1924,15 +2006,15 @@ test(
         async () => {
           const f = await fixture(1);
           await db.paymentIntent.update({
-            where: { lockCode: f.lock.lockCode },
+            where: { providerOrderId: f.payment.providerOrderId },
             data: { guestDetails: Prisma.DbNull },
           });
           const payments = new PaymentsService({}, a, db, {}, notifications, notifications);
           const scope = {
             lodgeId: f.lodge.id,
             roomTypeId: f.roomType.id,
-            checkInDate: '2026-12-01',
-            checkOutDate: '2026-12-03',
+            checkInDate: runDate(3),
+            checkOutDate: runDate(5),
           };
           assert.equal((await payments.recoveryReference(f.user, undefined, scope)).orderId, null);
           await db.bookingLock.update({

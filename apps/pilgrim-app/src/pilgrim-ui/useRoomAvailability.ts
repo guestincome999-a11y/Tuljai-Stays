@@ -20,6 +20,7 @@ interface RoomAvailabilityInput {
   checkInDate: string;
   checkOutDate: string;
   enabled?: boolean;
+  immediate?: boolean;
   /** Caller-controlled invalidation for focus, foreground and pull-to-refresh. */
   refreshKey?: number;
   lodgeId?: string;
@@ -47,7 +48,7 @@ interface CompletedCheck {
  * server positively says no room is free.
  */
 export function useRoomAvailability(input: RoomAvailabilityInput): RoomAvailabilityState {
-  const { checkInDate, checkOutDate, enabled = true, lodgeId, shouldDiscard } = input;
+  const { checkInDate, checkOutDate, enabled = true, lodgeId, shouldDiscard, immediate } = input;
   // Kept in a ref so callers can pass an inline function without it
   // re-triggering the check on every render.
   const discardRef = useRef(shouldDiscard);
@@ -63,7 +64,7 @@ export function useRoomAvailability(input: RoomAvailabilityInput): RoomAvailabil
   useEffect(() => {
     if (!active || !lodgeId) return;
     let cancelled = false;
-    const timer = setTimeout(() => {
+    const load = () => {
       if (discardRef.current?.()) return;
       const roomTypeIds = roomKey.split('|');
       void Promise.allSettled(
@@ -88,12 +89,14 @@ export function useRoomAvailability(input: RoomAvailabilityInput): RoomAvailabil
         }
         setCompleted({ counts, totals, key: requestKey });
       });
-    }, AVAILABILITY_DEBOUNCE_MS);
+    };
+    const timer = immediate ? undefined : setTimeout(load, AVAILABILITY_DEBOUNCE_MS);
+    if (immediate) load();
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, checkInDate, checkOutDate, lodgeId, requestKey, roomKey, revision]);
+  }, [active, checkInDate, checkOutDate, immediate, lodgeId, requestKey, roomKey, revision]);
 
   const counts = completed?.key === requestKey ? completed.counts : EMPTY_COUNTS;
   const roomTypeIds = roomKey === '' ? [] : roomKey.split('|');

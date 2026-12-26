@@ -43,6 +43,7 @@ export interface PrepaidOrder {
   lockCode: string;
   orderId: string;
   referenceNumber?: string;
+  expiresAt?: string;
 }
 
 export interface IdProofFile {
@@ -57,16 +58,6 @@ export function isRoomFullError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return /^(Room type is (not available for the selected dates|no longer available)|No physical room is available for this booking)$/i.test(
     error.message,
-  );
-}
-
-export function isRejectedHold(error: unknown): boolean {
-  // Keep the same idempotency key across unknown gateway responses.
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'details' in error &&
-    (error.details as { statusCode?: number } | null)?.statusCode === 400
   );
 }
 
@@ -87,11 +78,6 @@ export function holdPrepaidRoom(
     body: stay,
     headers: { 'Idempotency-Key': idempotencyKey },
   });
-}
-
-/** Best-effort. If it fails the hold simply expires on its own. */
-export async function releasePrepaidHold(lockCode: string): Promise<void> {
-  await api.post('/payments/prepaid/release', { lockCode });
 }
 
 function bookingFields(details: GuestBookingDetails) {
@@ -129,8 +115,13 @@ export function confirmPrepaidBooking(
 export async function bookPayAtLodge(
   stay: StayRequest,
   details: GuestBookingDetails,
+  idempotencyKey: string,
 ): Promise<Booking> {
-  const lock = await api.post<BookingLock>('/bookings/lock', stay);
+  const lock = await api.request<BookingLock>('/bookings/lock', {
+    method: 'POST',
+    body: stay,
+    headers: { 'Idempotency-Key': idempotencyKey },
+  });
   return api.post<Booking>('/bookings', {
     ...bookingFields(details),
     lockCode: lock.lockCode,
@@ -147,10 +138,12 @@ export function uploadIdProof(file: IdProofFile): Promise<BookingGuestIdProofUpl
 export async function preparePrepaidIntent(
   lockCode: string,
   details: GuestBookingDetails,
+  orderId: string,
 ): Promise<void> {
   await api.post('/payments/prepaid/prepare', {
     ...bookingFields(details),
     lockCode,
+    orderId,
     paymentMethod: details.paymentMethod ?? 'ONLINE',
   });
 }

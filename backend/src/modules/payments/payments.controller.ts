@@ -52,6 +52,10 @@ class CreatePrepaidOrderDto {
   lockCode!: string;
 }
 
+class PreparePrepaidBookingDto extends CreateBookingDto {
+  @IsOptional() @IsString() @MaxLength(100) orderId?: string;
+}
+
 class ConfirmPrepaidBookingDto extends CreateBookingDto {
   @IsString()
   @MaxLength(100)
@@ -93,8 +97,9 @@ export class PaymentsController {
 
   @UseGuards(JwtAuthGuard)
   @Post('prepaid/prepare')
-  public prepare(@Body() dto: CreateBookingDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.paymentsService.preparePrepaidIntent(dto, user);
+  public prepare(@Body() dto: PreparePrepaidBookingDto, @CurrentUser() user: AuthenticatedUser) {
+    const { orderId, ...booking } = dto;
+    return this.paymentsService.preparePrepaidIntent(booking, user, orderId);
   }
 
   @UseGuards(JwtAuthGuard)

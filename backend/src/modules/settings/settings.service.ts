@@ -291,8 +291,24 @@ interface CacheEntry<TValue> {
 
 @Injectable()
 export class SettingsService {
+  private paymentConfigCache: CacheEntry<PaymentConfiguration> | null = null;
+  private paymentConfigRead: Promise<PaymentConfiguration> | null = null;
+
   public paymentConfiguration(): Promise<PaymentConfiguration> {
-    return readPaymentConfiguration(this.prisma);
+    const cached = this.readCache(this.paymentConfigCache);
+    if (cached) return Promise.resolve(cached);
+    if (this.paymentConfigRead) return this.paymentConfigRead;
+    const read = readPaymentConfiguration(this.prisma)
+      .then((value) => {
+        if (this.paymentConfigRead === read)
+          this.paymentConfigCache = { value, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+        return value;
+      })
+      .finally(() => {
+        if (this.paymentConfigRead === read) this.paymentConfigRead = null;
+      });
+    this.paymentConfigRead = read;
+    return read;
   }
 
   public async updatePaymentConfiguration(dto: UpdatePaymentConfigurationDto, actorUserId: string) {
@@ -740,6 +756,8 @@ export class SettingsService {
   private invalidateSettingsCache(): void {
     this.allSettingsCache = null;
     this.publicSettingsCache = null;
+    this.paymentConfigCache = null;
+    this.paymentConfigRead = null;
   }
 
   private readCache<TValue>(entry: CacheEntry<TValue> | null): TValue | null {

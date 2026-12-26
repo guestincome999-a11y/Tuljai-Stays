@@ -169,6 +169,7 @@ export class BookingDeliveryService implements OnModuleInit, OnModuleDestroy {
     if (!claim.count) return;
     const started = performance.now();
     let submitting = false;
+    const request = job.type === 'CONFIRMATION_EVENTS' && job.operation === 'request';
     const owned = { id: job.id, leaseToken };
     const heartbeat = setInterval(() => {
       void this.prisma.bookingDeliveryJob
@@ -187,7 +188,11 @@ export class BookingDeliveryService implements OnModuleInit, OnModuleDestroy {
       if (
         !booking ||
         booking.deletedAt ||
-        !['ACCEPTED', 'QR_GENERATED'].includes(booking.status) ||
+        !(
+          request
+            ? ['PENDING_OWNER_APPROVAL', 'ACCEPTED', 'QR_GENERATED']
+            : ['ACCEPTED', 'QR_GENERATED']
+        ).includes(booking.status) ||
         booking.paymentStatus === 'REFUNDED'
       ) {
         await this.prisma.bookingDeliveryJob.updateMany({
@@ -202,11 +207,15 @@ export class BookingDeliveryService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       if (job.type === 'CONFIRMATION_EVENTS') {
-        this.events.bookingCommitted(booking);
-        await this.events.bookingAccepted(booking.id);
-        if (booking.paymentStatus === 'FULLY_PAID') {
-          await this.events.prepaidBookingConfirmed(booking.id);
-          await this.events.bookingPaymentConfirmed(booking.id);
+        if (request) {
+          await this.events.bookingCreated(booking.id);
+        } else {
+          this.events.bookingCommitted(booking);
+          await this.events.bookingAccepted(booking.id);
+          if (booking.paymentStatus === 'FULLY_PAID') {
+            await this.events.prepaidBookingConfirmed(booking.id);
+            await this.events.bookingPaymentConfirmed(booking.id);
+          }
         }
         await this.prisma.bookingDeliveryJob.updateMany({
           where: owned,

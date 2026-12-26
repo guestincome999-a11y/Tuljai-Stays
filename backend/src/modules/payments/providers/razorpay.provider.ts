@@ -72,7 +72,7 @@ export class RazorpayProvider implements PaymentProvider {
     return value;
   }
 
-  private async request<T>(path: string, init: RequestInit): Promise<T> {
+  private async request<T>(path: string, init: RequestInit, correlationId?: string): Promise<T> {
     const started = performance.now();
     try {
       const response = await fetch(`https://api.razorpay.com/v1${path}`, {
@@ -112,15 +112,18 @@ export class RazorpayProvider implements PaymentProvider {
       return parsed as T;
     } finally {
       // Operation and elapsed time only; never log gateway bodies or credentials.
-      this.logger.log({
-        operation:
-          path === '/orders' && init.method === 'POST'
-            ? 'razorpay_order_creation'
-            : init.method === 'POST'
-              ? 'gateway_write'
-              : 'gateway_read',
-        durationMs: Math.round(performance.now() - started),
-      });
+      this.logger.log(
+        JSON.stringify({
+          correlationId,
+          operation:
+            path === '/orders' && init.method === 'POST'
+              ? 'razorpay_order_creation'
+              : init.method === 'POST'
+                ? 'gateway_write'
+                : 'gateway_read',
+          durationMs: Math.round(performance.now() - started),
+        }),
+      );
     }
   }
 
@@ -131,16 +134,20 @@ export class RazorpayProvider implements PaymentProvider {
       );
     }
 
-    const order = await this.request<RazorpayOrderResponse>('/orders', {
-      method: 'POST',
-      body: JSON.stringify({
-        amount: input.amount,
-        currency: input.currency,
-        receipt: input.receipt.slice(0, 40),
-        partial_payment: false,
-        notes: { bookingId: input.bookingId },
-      }),
-    });
+    const order = await this.request<RazorpayOrderResponse>(
+      '/orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: input.amount,
+          currency: input.currency,
+          receipt: input.receipt.slice(0, 40),
+          partial_payment: false,
+          notes: { bookingId: input.bookingId },
+        }),
+      },
+      input.correlationId,
+    );
 
     return {
       provider: this.name,

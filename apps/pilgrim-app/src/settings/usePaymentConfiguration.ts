@@ -6,14 +6,18 @@ import { apiClient } from '../api/client';
 
 let configuration: PaymentConfiguration | null = null;
 let pending: Promise<PaymentConfiguration> | null = null;
+const CONFIGURATION_TTL_MS = 30_000;
+let freshUntil = 0;
 let consumers = 0;
 let stopRefreshing: (() => void) | null = null;
 const listeners = new Set<() => void>();
 export function refreshPaymentConfiguration(): Promise<PaymentConfiguration> {
   if (pending) return pending;
+  if (configuration && freshUntil > Date.now()) return Promise.resolve(configuration);
   pending = apiClient
     .get<PaymentConfiguration>('/settings/payment-configuration')
     .then((next) => {
+      freshUntil = Date.now() + CONFIGURATION_TTL_MS;
       if (next.configurationVersion !== configuration?.configurationVersion) {
         configuration = next;
         listeners.forEach((listener) => listener());
@@ -44,13 +48,7 @@ export function usePaymentConfiguration() {
       const subscription = AppState.addEventListener('change', (state) => {
         if (state === 'active') refresh();
       });
-      const timer = setInterval(() => {
-        if (AppState.currentState === 'active') refresh();
-      }, 30_000);
-      stopRefreshing = () => {
-        subscription.remove();
-        clearInterval(timer);
-      };
+      stopRefreshing = () => subscription.remove();
     }
     return () => {
       if (--consumers === 0) {

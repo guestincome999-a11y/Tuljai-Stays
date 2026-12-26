@@ -354,10 +354,6 @@ export class PaymentAttemptsAdminService {
         throw new ConflictException(
           'Payment changed or verification is running. Refresh its status.',
         );
-      await tx.bookingLock.updateMany({
-        where: { lockCode: intent.lockCode, status: { not: 'CONSUMED' } },
-        data: { status: 'ACTIVE', paymentProtected: true },
-      });
     });
     await this.audit(admin, id, 'PAYMENT_ATTEMPT_KEPT_PENDING', {
       from: intent.status,
@@ -367,7 +363,7 @@ export class PaymentAttemptsAdminService {
     });
     return {
       attempt: await this.detail(id),
-      message: `Kept pending from the bank for ${hours} hours. Payment remains protected while Razorpay verification continues.`,
+      message: `Kept pending from the bank for ${hours} hours. Razorpay verification continues independently of the room hold.`,
     };
   }
 

@@ -112,7 +112,7 @@ function harness(read) {
   };
 }
 
-test('verification watchdog paints pending; network failures never become failed and polling is bounded', async () => {
+test('SDK success paints Verifying immediately, then transport uncertainty remains Pending without polling', async () => {
   let reads = 0;
   const h = harness(async () => {
     reads++;
@@ -120,16 +120,16 @@ test('verification watchdog paints pending; network failures never become failed
   });
   h.render().verifying('order_existing');
   assert.equal(h.render().state.phase, 'VERIFYING');
-  assert.equal([...h.timers.values()][0].delay, 1500);
+  assert.equal(reads, 0);
+  h.render().uncertain('order_existing');
+  h.render();
   assert.equal((await h.tick()).state.phase, 'PENDING');
-  for (let i = 0; i < 10; i++) await h.tick();
-  assert.equal(reads, 10);
-  assert.equal(h.render().state.phase, 'PENDING');
   assert.equal(h.timers.size, 0);
+  assert.equal(reads, 1);
   h.foreground();
   h.render();
   await h.tick();
-  assert.equal(reads, 11);
+  assert.equal(reads, 2);
 });
 
 test('authoritative recovery commits the booking to UI and stops reconciliation', async () => {
@@ -164,16 +164,14 @@ test('one failed attempt cannot unlock an unresolved order; late success still c
   assert.equal(h.confirmed[0][0], 'confirmed');
 });
 
-test('SDK failure and offline verification keep the order protected', async () => {
+test('an explicit SDK failure displays immediately and keeps its reference for recovery', async () => {
   const h = harness(async () => {
     throw new Error('timeout');
   });
   h.render().failed('order_existing');
-  h.render();
-  await h.tick();
-  assert.equal(h.render().state.phase, 'VERIFYING');
-  await h.tick();
-  assert.equal(h.render().state.phase, 'PENDING');
+  assert.equal(h.render().state.phase, 'SDK_FAILED');
+  assert.equal((await h.tick()).state.phase, 'SDK_FAILED');
+  assert.match(h.render().state.message, /order_existing/);
   assert.equal(h.render().retryCheckout, null);
 });
 
@@ -194,32 +192,32 @@ for (const status of ['FAILED', 'EXPIRED'])
     assert.equal(h.timers.size, 0);
   });
 
-test('reconciliation uncertainty continues bounded checks and foreground recovery', async () => {
-  const h = harness(async () => ({ status: 'RECOVERY_REQUIRED', recoveryRequired: true }));
+test('reconciliation uncertainty waits for a push, foreground or manual action', async () => {
+  let reads = 0;
+  const h = harness(async () => {
+    reads++;
+    return { status: 'RECOVERY_REQUIRED', recoveryRequired: true };
+  });
   h.render().uncertain('order_existing');
   h.render();
+  assert.equal((await h.tick()).state.phase, 'PENDING');
+  assert.equal(reads, 1);
+  assert.equal(h.timers.size, 0);
+  h.render().retry();
+  h.render();
   await h.tick();
-  assert.equal(h.render().state.phase, 'PENDING');
-  assert.match(h.render().state.message, /Please do not pay again/);
-  assert.equal(h.timers.size, 1);
+  assert.equal(reads, 2);
 });
 
 test('an old response cannot change a new order or clear the current screen', async () => {
-  let finish;
-  const h = harness(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
+  const pending = new Map();
+  const h = harness((orderId) => new Promise((resolve) => pending.set(orderId, resolve)));
   h.render().uncertain('order_old');
   h.render();
-  await h.tick();
   h.render().uncertain('order_new');
   h.render();
-  finish({ status: 'CONFIRMED', bookingId: 'old-booking' });
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-  assert.equal(h.render().state.orderId, 'order_new');
+  pending.get('order_old')({ status: 'CONFIRMED', bookingId: 'old-booking' });
+  assert.equal((await h.tick()).state.orderId, 'order_new');
   assert.equal(h.confirmed.length, 0);
 });
 
@@ -256,7 +254,7 @@ test('a verified realtime capture wins before the verification screen and needs 
     id: 'book_fast',
     bookingCode: 'TJS-FAST',
     status: 'ACCEPTED',
-    paymentStatus: 'FULLY_PAID',
+    paymentStatus: 'ADVANCE_PAID',
   };
   h.update({ orderId: 'order_other', status: 'CONFIRMED', bookingId: booking.id, booking });
   assert.equal(h.confirmed.length, 0);

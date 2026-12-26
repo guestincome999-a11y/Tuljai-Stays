@@ -13,7 +13,10 @@ export const PAYMENT_CONFIGURATION_KEY = 'payment_configuration';
 export async function readPaymentConfiguration(
   db: Pick<Prisma.TransactionClient, 'systemSetting'>,
 ): Promise<PaymentConfiguration> {
-  const setting = await db.systemSetting.findUnique({ where: { key: PAYMENT_CONFIGURATION_KEY } });
+  const setting = await db.systemSetting.findUnique({
+    where: { key: PAYMENT_CONFIGURATION_KEY },
+    select: { value: true },
+  });
   if (!setting) throw new ServiceUnavailableException('Payment configuration is unavailable');
   return setting.value as unknown as PaymentConfiguration;
 }

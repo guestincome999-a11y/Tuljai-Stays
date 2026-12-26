@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -71,8 +72,12 @@ export class BookingsController {
 
   @UseGuards(JwtAuthGuard)
   @Post('bookings/lock')
-  public createLock(@Body() dto: CreateBookingLockDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.bookingLocksService.createLock(dto, user);
+  public createLock(
+    @Body() dto: CreateBookingLockDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.bookingLocksService.createLock(dto, user, idempotencyKey);
   }
 
   @UseGuards(JwtAuthGuard)

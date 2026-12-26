@@ -60,6 +60,7 @@ export type PilgrimLanguage = 'en' | 'mr';
 const LODGE_FOREGROUND_REFRESH_MS = 30_000;
 
 interface CreateBookingInput {
+  checkoutRequestKey?: string;
   checkInDate: string;
   checkOutDate: string;
   checkoutDateFlexible: boolean;
@@ -506,12 +507,15 @@ export function PilgrimAppProvider({ children }: PropsWithChildren) {
         void loadPrivateData(lodges).catch(() => undefined);
       },
       createBooking: async (input) => {
-        const lock = await createBookingLock({
-          checkInDate: input.checkInDate,
-          checkOutDate: input.checkOutDate,
-          lodgeId: input.lodgeId,
-          roomTypeId: input.roomId,
-        });
+        const lock = await createBookingLock(
+          {
+            checkInDate: input.checkInDate,
+            checkOutDate: input.checkOutDate,
+            lodgeId: input.lodgeId,
+            roomTypeId: input.roomId,
+          },
+          input.checkoutRequestKey,
+        );
         const created = await createBackendBooking({
           checkoutDateFlexible: input.checkoutDateFlexible,
           guestEmail: input.guestEmail || undefined,

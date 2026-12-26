@@ -3,6 +3,7 @@ export interface CreatePaymentInput {
   currency: string;
   bookingId: string;
   receipt: string;
+  correlationId?: string;
 }
 
 export interface PaymentOrder {

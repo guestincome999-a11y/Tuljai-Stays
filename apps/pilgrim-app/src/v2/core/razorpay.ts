@@ -1,5 +1,7 @@
 import RazorpayCheckout from 'react-native-razorpay';
 
+import { isExplicitPaymentFailure } from '../../features/bookings/payment-outcome';
+
 import type { PrepaidOrder } from './booking';
 
 export interface RazorpayPayment {
@@ -26,9 +28,7 @@ export interface RazorpayOptions {
 }
 
 /**
- * Opens the native Razorpay sheet for an order that already exists. Because the order was created
- * in the background when the guest picked dates, this involves no network request before the sheet
- * appears.
+ * Opens the native sheet after the backend prepared an order for the selected payment mode.
  */
 export async function openRazorpay(
   order: PrepaidOrder,
@@ -54,7 +54,7 @@ export async function openRazorpay(
   } catch (error) {
     // Razorpay rejects with { code, description } for both dismissal and failure.
     const code = (error as { code?: number } | null)?.code;
-    if (code === 0 || code === 2) throw new PaymentDismissedError();
+    if (code === 2 && !isExplicitPaymentFailure(error)) throw new PaymentDismissedError();
     throw error;
   }
 }

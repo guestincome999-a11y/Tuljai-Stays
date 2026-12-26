@@ -401,6 +401,7 @@ test('a simultaneous unauthorized callback cannot join another users in-flight w
   const prisma = {
     paymentIntent: {
       findUnique: async () => ({
+        providerOrderId: 'order_test',
         status: 'CONFIRMED',
         bookingId: 'original',
         pilgrimUserId: user.id,
@@ -421,7 +422,7 @@ test('a simultaneous unauthorized callback cannot join another users in-flight w
       { ...user, id: 'attacker' },
       { orderId: 'order_test', paymentId: 'pay_test', signature: 'invalid' },
     ),
-    /verification failed/,
+    /does not match this hold/,
   );
   release();
   assert.equal((await first).id, 'original');
@@ -575,7 +576,6 @@ test('signed webhook schedules captured payment recovery without an app callback
     leaseUntil: null,
     guestDetails: { lockCode: 'lock', guestName: 'Test Guest' },
     attempts: 0,
-    createdAt: new Date(),
     nextCheckAt: new Date(Date.now() + 3_600_000),
   };
   const inbox = new Map();

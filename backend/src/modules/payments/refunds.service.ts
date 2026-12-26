@@ -66,16 +66,22 @@ export class RefundsService {
         let booking = intent.bookingId
           ? await tx.booking.findUniqueOrThrow({ where: { id: intent.bookingId } })
           : null;
+        if (intent.lastError === 'LATE_CAPTURE_REFUND_PENDING') return;
         if (!booking) {
           if (!lock)
             throw new BadRequestException(
               'Original payment hold missing; manual recovery required',
             );
+          const consumed = await tx.booking.findUnique({
+            where: { sourceLockId: lock.id },
+            select: { id: true },
+          });
           const dto = intent.guestDetails as unknown as CreateBookingDto | null;
           const user = await tx.user.findUniqueOrThrow({ where: { id: intent.pilgrimUserId } });
           booking = await tx.booking.create({
             data: {
-              sourceLockId: lock.id,
+              // A refund-only record must never consume a shared hold or collide with the winner.
+              sourceLockId: intent.orderRequestReference || consumed ? null : lock.id,
               bookingCode: `TJS-RF-${intent.id}`,
               pilgrimUserId: intent.pilgrimUserId,
               lodgeId: lock.lodgeId,
@@ -158,11 +164,12 @@ export class RefundsService {
             providerPaymentId: payment.id,
             status: 'RECOVERY_REQUIRED',
             lastError: 'LATE_CAPTURE_REFUND_PENDING',
+            verifiedAt: new Date(),
           },
         });
-        if (lock)
+        if (lock && !intent.orderRequestReference && booking.sourceLockId === lock.id)
           await tx.bookingLock.updateMany({
-            where: { id: lock.id },
+            where: { id: lock.id, status: 'ACTIVE' },
             data: { paymentProtected: false, status: 'RELEASED', expiresAt: new Date() },
           });
         await tx.auditLog.create({

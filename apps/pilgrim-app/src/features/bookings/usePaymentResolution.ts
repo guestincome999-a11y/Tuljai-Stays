@@ -5,7 +5,6 @@ import { AppState } from 'react-native';
 import type { PaymentRecoveryStatus } from './api/bookings-api';
 import { onPaymentUpdate } from './payment-outcome';
 
-const delays = [0, 1500, 3000, 6000, 10000, 15000, 30000, 60000, 120000, 300000];
 const withReference = (message: string, reference?: string) =>
   `${message}\n\nPayment reference: ${reference ?? ''}`;
 
@@ -18,7 +17,7 @@ export function usePaymentResolution(
 ) {
   const [state, setState] = useState<{
     orderId: string;
-    phase: 'VERIFYING' | 'PENDING' | 'FAILED' | 'EXPIRED';
+    phase: 'VERIFYING' | 'PENDING' | 'SDK_FAILED' | 'FAILED' | 'EXPIRED';
     message: string;
     reference?: string;
   } | null>(null);
@@ -35,7 +34,7 @@ export function usePaymentResolution(
     setState(null);
     setRetryCheckout(null);
   }, []);
-  const uncertain = useCallback((orderId: string, reference?: string) => {
+  const uncertain = useCallback((orderId: string, reference?: string, checkoutClosed = false) => {
     if (settled.current.has(orderId)) return;
     generation.current++;
     if (reference) references.current.set(orderId, reference);
@@ -46,7 +45,9 @@ export function usePaymentResolution(
       phase: 'PENDING',
       reference: known,
       message: withReference(
-        'Your payment is still being verified. Please do not make another payment. We are checking with Razorpay.',
+        checkoutClosed
+          ? 'Checkout closed. Check this reference if your bank shows a debit.'
+          : 'Your payment is still being verified. If your bank shows a debit, check this reference before attempting the same payment.',
         known,
       ),
     });
@@ -54,7 +55,6 @@ export function usePaymentResolution(
   const verifying = useCallback((orderId: string, reference?: string) => {
     if (settled.current.has(orderId)) return;
     generation.current++;
-    setRevision(0);
     if (reference) references.current.set(orderId, reference);
     setState({
       orderId,
@@ -65,15 +65,22 @@ export function usePaymentResolution(
       ),
     });
   }, []);
-  // Resolve SDK failures immediately against the backend; do not paint a pending
-  // outcome before the first authoritative read has had a chance to complete.
-  const failed = useCallback(
-    (orderId: string, reference?: string) => {
-      verifying(orderId, reference);
-      setRevision((value) => value + 1);
-    },
-    [verifying],
-  );
+  const failed = useCallback((orderId: string, reference?: string) => {
+    if (settled.current.has(orderId)) return;
+    generation.current++;
+    if (reference) references.current.set(orderId, reference);
+    const known = references.current.get(orderId) ?? orderId;
+    setRetryCheckout(null);
+    setState({
+      orderId,
+      phase: 'SDK_FAILED',
+      reference: known,
+      message: withReference(
+        'Razorpay reported a failed payment. Check its status if your bank shows a debit.',
+        known,
+      ),
+    });
+  }, []);
   useEffect(
     () =>
       onPaymentUpdate((result) => {
@@ -103,7 +110,7 @@ export function usePaymentResolution(
           result?.status === 'CONFIRMED' &&
           result.bookingId &&
           result.booking?.id === result.bookingId &&
-          result.booking.paymentStatus === 'FULLY_PAID' &&
+          ['FULLY_PAID', 'ADVANCE_PAID'].includes(result.booking.paymentStatus) &&
           ['ACCEPTED', 'QR_GENERATED', 'CHECKED_IN'].includes(result.booking.status)
         ) {
           generation.current++;
@@ -122,9 +129,6 @@ export function usePaymentResolution(
     let active = true;
     const epoch = generation.current;
     const current = () => active && epoch === generation.current;
-    let timer: ReturnType<typeof setTimeout>;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    let attempt = 0;
     const check = async () => {
       try {
         let request = requests.current.get(state.orderId);
@@ -172,47 +176,43 @@ export function usePaymentResolution(
           previous?.orderId === state.orderId
             ? {
                 ...previous,
-                phase: 'PENDING',
+                phase:
+                  previous.phase === 'SDK_FAILED' && !result.retryCheckout
+                    ? 'SDK_FAILED'
+                    : 'PENDING',
                 reference,
-                message: withReference(
-                  result.paymentState === 'CREATED' && result.retryCheckout
-                    ? 'Your checkout is ready. No payment has been received. Continue the same secure checkout.'
-                    : result.recoveryRequired
-                      ? 'We could not confirm your payment yet. Your transaction is being checked. Please do not pay again.'
-                      : 'Your payment is still being verified. Please do not make another payment. We are checking with Razorpay.',
-                  reference,
-                ),
+                message:
+                  previous.phase === 'SDK_FAILED' && !result.retryCheckout
+                    ? previous.message
+                    : withReference(
+                        result.paymentState === 'CREATED' && result.retryCheckout
+                          ? 'Your checkout is ready. No payment has been received. Continue the same secure checkout.'
+                          : result.recoveryRequired
+                            ? 'Your transaction is being checked. Keep this reference if you need help.'
+                            : 'Your payment is still being verified. If your bank shows a debit, check this reference before attempting the same payment.',
+                        reference,
+                      ),
               }
             : previous,
         );
       } catch {
         // A transport error cannot establish failure or erase a saved recovery reference.
       }
-      if (current() && attempt < delays.length)
-        timer = setTimeout(() => void check(), delays[attempt++]);
     };
-    if (state.phase !== 'VERIFYING' || revision > 0)
-      timer = setTimeout(() => void check(), delays[attempt++]);
-    if (state.phase === 'VERIFYING')
-      watchdog = setTimeout(() => {
-        if (current()) uncertain(state.orderId);
-      }, 1500);
+    if (state.phase !== 'VERIFYING') void check();
     const subscription = AppState.addEventListener('change', (next) => {
       if (next === 'active') setRevision((value) => value + 1);
     });
     return () => {
       active = false;
-      clearTimeout(timer);
-      if (watchdog) clearTimeout(watchdog);
       subscription.remove();
     };
-  }, [state?.orderId, state?.phase, revision, uncertain]);
+  }, [state?.orderId, state?.phase === 'VERIFYING', revision]);
   return {
     state,
     verifying,
     uncertain,
     failed,
-    check: failed,
     clear,
     retryCheckout,
     retry: () => setRevision((value) => value + 1),

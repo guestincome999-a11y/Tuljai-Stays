@@ -22,7 +22,10 @@ export class JwtAuthStrategy extends PassportStrategy(Strategy, 'jwt') {
   public async validate(payload: JwtPayload): Promise<AuthenticatedUser> {
     if (!payload.sid) throw new UnauthorizedException('Session authentication required');
     const session = await this.prisma.userSession.findFirst({
-      include: { user: true },
+      select: {
+        appType: true,
+        user: { select: { id: true, isActive: true, phoneNumber: true, roles: true } },
+      },
       where: {
         refreshTokenId: payload.sid,
         userId: payload.sub,

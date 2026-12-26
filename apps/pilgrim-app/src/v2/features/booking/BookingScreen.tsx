@@ -1,36 +1,38 @@
 import type { Booking, BookingGuestIdProofUpload } from '@tuljai/types';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { PaymentRecoveryStatus } from '../../../features/bookings/api/bookings-api';
 import { guestCapacityError } from '../../../features/bookings/guest-capacity';
-import { paymentTiming } from '../../../features/bookings/payment-outcome';
+import {
+  isExplicitPaymentFailure,
+  isPaymentDismissal,
+  paymentTiming,
+} from '../../../features/bookings/payment-outcome';
 import {
   restorePendingPayment,
   rememberPendingPayment,
   clearPendingPayment,
 } from '../../../features/bookings/payment-recovery-store';
+import { useCheckoutRequest } from '../../../features/bookings/useCheckoutRequest';
 import { usePaymentResolution } from '../../../features/bookings/usePaymentResolution';
-import { useReadyPayment } from '../../../features/bookings/useReadyPayment';
-import { useStayPrice } from '../../../features/bookings/useStayPrice';
 import { BookingOutcomeScreen } from '../../../pilgrim-ui/components/BookingOutcomeScreen';
 import { usePaymentConfiguration } from '../../../settings/usePaymentConfiguration';
 import type { GuestBookingDetails, StayRequest } from '../../core/booking';
 import {
   bookPayAtLodge,
-  fetchAvailability,
   isRoomFullError,
+  holdPrepaidRoom,
   confirmPrepaidBooking,
   preparePrepaidIntent,
 } from '../../core/booking';
 import { getPrepaidPaymentStatus, confirmRecoveredPayment } from '../../core/booking';
 import { fetchLodge } from '../../core/catalog';
 import { addDays, daysBetween, formatShortDate, startOfToday, toDateOnly } from '../../core/dates';
-import { PaymentDismissedError, openRazorpay } from '../../core/razorpay';
+import { openRazorpay } from '../../core/razorpay';
 import { useAvailability } from '../../core/useAvailability';
 import { seedCached, useCachedFetch } from '../../core/useCachedFetch';
-import { usePrepaidHold } from '../../core/usePrepaidHold';
 import { useSession } from '../../core/useSession';
 import { useColors } from '../../design/theme';
 import { elevation, gutter, radius, space } from '../../design/tokens';
@@ -117,7 +119,7 @@ export function BookingScreen({
   };
   const activeOrder = useRef<string | null>(null);
   const submitLock = useRef(false);
-  const [preparationAllowed, setPreparationAllowed] = useState(false);
+  const checkout = useCheckoutRequest();
   const [failure, setFailure] = useState<string | null>(null);
   const [paymentReference, setPaymentReference] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -143,34 +145,30 @@ export function BookingScreen({
     [checkIn, checkOut, lodgeId, room, method],
   );
 
-  const hold = usePrepaidHold({
-    enabled: preparationAllowed && anyAllowed && method !== 'PAY_AT_LODGE' && stay !== null,
-    stay,
-  });
-  const holdActiveRef = useRef(false);
-  holdActiveRef.current = method !== 'PAY_AT_LODGE' && hold.status !== 'idle';
-  const counts = useAvailability({
+  const { counts, totals } = useAvailability({
     checkInDate: checkIn,
     checkOutDate: checkOut,
     enabled: rooms.length > 0,
     lodgeId,
     roomTypeIds: rooms.map((item) => item.id),
-    shouldDiscard: () => holdActiveRef.current,
   });
-
-  const roomFull = (method !== 'PAY_AT_LODGE' && hold.roomFull) || roomTakenWhileBooking;
-  const priceQuote = useStayPrice(stay, fetchAvailability);
-  const estimate = priceQuote.amount ?? (room ? Number(room.basePrice) * nights : 0);
-  // Once the hold exists, the order amount (in paise) is the exact figure Razorpay will charge.
+  const roomFull = roomTakenWhileBooking;
+  const selection = JSON.stringify([lodgeId, room?.id, checkIn, checkOut]);
+  const [serverTotal, setServerTotal] = useState<{ selection: string; amount: number } | null>(
+    null,
+  );
   const total =
-    hold.order && method !== 'PAY_AT_LODGE'
-      ? (hold.order.paymentSnapshot?.totalAmount ?? hold.order.amount / 100)
-      : estimate;
-  const snapshot = hold.order?.paymentSnapshot;
-  const policyConfig = snapshot?.mode === 'PARTIAL' ? snapshot.configuration : paymentConfig;
+    serverTotal?.selection === selection
+      ? serverTotal.amount
+      : room
+        ? (totals[room.id] ?? Number(room.basePrice) * nights)
+        : 0;
+  const [quotedAdvance, setQuotedAdvance] = useState<{ selection: string; amount: number } | null>(
+    null,
+  );
   const advance =
-    snapshot?.mode === 'PARTIAL'
-      ? snapshot.onlineAmount
+    quotedAdvance?.selection === selection
+      ? quotedAdvance.amount
       : (paymentConfig?.partialBookingAdvanceAmount ?? 0);
   const partialEligible = advance > 0 && advance < total;
   const maxAdults = Math.max(room?.capacityAdults ?? 1, 1);
@@ -179,57 +177,33 @@ export function BookingScreen({
   const resolution = usePaymentResolution(
     getPrepaidPaymentStatus,
     (id, booking) => {
-      hold.consume();
-      activeOrder.current = null;
-      complete(id, 'ONLINE', booking);
-      if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+      const orderId = activeOrder.current;
+      if (session.user?.id && orderId)
+        void clearPendingPayment(session.user.id, orderId).catch(() => undefined);
+      complete(id, booking?.paymentSnapshot?.mode === 'PARTIAL' ? 'PARTIAL' : 'ONLINE', booking);
+      onBooked(id, booking?.paymentSnapshot?.mode === 'PARTIAL' ? 'PARTIAL' : 'ONLINE');
     },
     async (orderId) => {
       if (session.user?.id) await clearPendingPayment(session.user.id, orderId);
       activeOrder.current = null;
-      hold.cancelPayment();
-      await hold.refresh().catch(() => undefined);
-      setPreparationAllowed(true);
-    },
-    async () => {
-      // Razorpay confirms nothing was paid: free the saved order so the next Pay tap starts clean.
-      if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
-      hold.cancelPayment();
+      checkout.reset();
     },
   );
-  useEffect(() => {
-    let active = true;
-    setPreparationAllowed(false);
-    if (session.user?.id && stay)
-      void restorePendingPayment(session.user.id, stay)
-        .then((orderId) => {
-          if (!active) return;
-          if (orderId) {
-            activeOrder.current = orderId;
-            resolution.uncertain(orderId);
-          } else {
-            activeOrder.current = null;
-            resolution.clear();
-            setPreparationAllowed(true);
-          }
-        })
-        .catch(() => {
-          if (active)
-            setFailure(
-              'Your saved payment status could not be restored. Reopen checkout before paying.',
-            );
-        });
-    return () => {
-      active = false;
-    };
-  }, [
-    session.user?.id,
-    resolution.uncertain,
-    stay?.lodgeId,
-    stay?.roomTypeId,
-    stay?.checkInDate,
-    stay?.checkOutDate,
-  ]);
+
+  async function recoverPreviousPayment() {
+    if (!session.user?.id || submitLock.current) return;
+    try {
+      const orderId = await restorePendingPayment(session.user.id);
+      if (!orderId || submitLock.current) {
+        if (!orderId) setNotice('No previous payment is available to check.');
+        return;
+      }
+      activeOrder.current = orderId;
+      resolution.uncertain(orderId);
+    } catch {
+      setNotice('Payment status is unavailable. Try checking again.');
+    }
+  }
 
   function chooseRoom(id: string) {
     setRoomTypeId(id);
@@ -266,7 +240,6 @@ export function BookingScreen({
     resolution.clear();
     try {
       await rememberPendingPayment(session.user.id, previous.order.orderId);
-      resolution.verifying(previous.order.orderId);
       const payment = await openRazorpay(previous.order, {
         description: `${previous.lodgeName}: ${previous.checkInDate} to ${previous.checkOutDate}`,
         name: previous.guestDetails.guestName,
@@ -276,81 +249,19 @@ export function BookingScreen({
       paymentTiming('checkout_callback_received', previous.order.orderId);
       resolution.verifying(previous.order.orderId, referenceRef.current ?? undefined);
       const booking = await confirmRecoveredPayment({ ...previous.guestDetails, ...payment });
-      complete(booking.id, 'ONLINE', booking);
+      const bookedMode = booking.paymentSnapshot?.mode === 'PARTIAL' ? 'PARTIAL' : 'ONLINE';
+      complete(booking.id, bookedMode, booking);
       resolution.clear();
-      if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+      void clearPendingPayment(session.user.id, previous.order.orderId).catch(() => undefined);
+      onBooked(booking.id, bookedMode);
     } catch (cause) {
-      if (cause instanceof PaymentDismissedError && (await settleDismissal(previous.order.orderId)))
-        return;
-      const reference = referenceRef.current ?? undefined;
-      resolution.check(previous.order.orderId, reference);
+      if (isExplicitPaymentFailure(cause)) resolution.failed(previous.order.orderId);
+      else resolution.uncertain(previous.order.orderId, undefined, isPaymentDismissal(cause));
     } finally {
       submitLock.current = false;
       setSubmitting(false);
     }
   }
-
-  /**
-   * The guest closed the Razorpay sheet. Ask Razorpay (through the backend) what happened right
-   * away: if nothing was paid, go quietly back to checkout; if money is in flight, show pending.
-   */
-  async function settleDismissal(orderId: string): Promise<boolean> {
-    try {
-      const status = await getPrepaidPaymentStatus(orderId);
-      if (status.referenceNumber) referenceRef.current = status.referenceNumber;
-      if (status.status === 'CONFIRMED' && status.bookingId) {
-        hold.consume();
-        complete(status.bookingId, 'ONLINE', status.booking);
-        resolution.clear();
-        if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
-        return true;
-      }
-      if (status.newCheckoutAllowed) {
-        if (session.user?.id) await clearPendingPayment(session.user.id).catch(() => undefined);
-        hold.cancelPayment();
-        activeOrder.current = null;
-        resolution.clear();
-        setNotice('Payment cancelled. No money was taken. Tap Pay to try again.');
-        return true;
-      }
-    } catch {
-      /* Status unknown: fall through to the pending screen rather than guessing. */
-    }
-    return false;
-  }
-
-  const reviewDetails: GuestBookingDetails | null = idProof
-    ? {
-        paymentMethod: method === 'PARTIAL' ? 'PARTIAL' : 'ONLINE',
-        paymentPolicyVersion: method === 'PARTIAL' ? policyConfig?.paymentPolicyVersion : undefined,
-        guestEmail: email.trim() || undefined,
-        guestIdProof: idProof,
-        guestName: name.trim(),
-        guestPhone: `+91${phone.replace(/\D/gu, '')}`,
-        numberOfAdults: adults,
-        numberOfChildren: children,
-        specialRequest: request.trim() || undefined,
-      }
-    : null;
-  const readyPayment = useReadyPayment(
-    preparationAllowed &&
-      method !== 'PAY_AT_LODGE' &&
-      (method !== 'PARTIAL' || partialEligible) &&
-      hold.order &&
-      reviewDetails &&
-      name.trim() &&
-      /^[6-9][0-9]{9}$/.test(phone.replace(/\D/gu, '')) &&
-      session.user?.id
-      ? JSON.stringify([session.user.id, hold.order.orderId, reviewDetails])
-      : null,
-    async () => {
-      const prepared = await hold.ensureReady();
-      if (!reviewDetails || !session.user?.id) throw new Error('Check guest details');
-      if (prepared.order.orderId !== hold.order?.orderId)
-        throw new Error('Payment order refreshed. Check the latest price.');
-      return { prepared, details: reviewDetails };
-    },
-  );
 
   async function submit() {
     if (submitLock.current) return;
@@ -364,53 +275,6 @@ export function BookingScreen({
   }
 
   async function performSubmit(tappedAt: number) {
-    if (session.user?.id && !(method !== 'PAY_AT_LODGE' && readyPayment.ready)) {
-      setSubmitting(true);
-      try {
-        const pending = await restorePendingPayment(session.user.id, stay ?? undefined);
-        if (pending) {
-          activeOrder.current = pending;
-          const status = await getPrepaidPaymentStatus(pending);
-          if (status.status === 'CONFIRMED' && status.bookingId) {
-            complete(status.bookingId, 'ONLINE', status.booking);
-            resolution.clear();
-            if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
-          } else if (status.retryCheckout) {
-            const previous = status.retryCheckout;
-            Alert.alert(
-              'Resume previous payment',
-              `${previous.lodgeName}: ${previous.checkInDate} to ${previous.checkOutDate}. Total ${formatRupees(previous.order.amount / 100)}.`,
-              [
-                { text: 'Later', style: 'cancel' },
-                {
-                  text: 'Resume',
-                  onPress: () => {
-                    void resumePayment(previous);
-                  },
-                },
-              ],
-            );
-          } else resolution.uncertain(pending);
-          return;
-        }
-      } catch (cause) {
-        if (activeOrder.current) {
-          resolution.uncertain(activeOrder.current);
-          return;
-        }
-        setFailure(
-          cause instanceof Error ? cause.message : 'Payment status unavailable. Please retry.',
-        );
-        return;
-      } finally {
-        setSubmitting(false);
-      }
-    }
-    if (method === 'PAY_AT_LODGE' && priceQuote.amount === null) {
-      priceQuote.retry();
-      setFailure('Current price is unavailable. Please wait and retry.');
-      return;
-    }
     if (!stay || !room || !idProof) {
       validate();
       return;
@@ -423,7 +287,7 @@ export function BookingScreen({
     }
     const details: GuestBookingDetails = {
       paymentMethod: method === 'PARTIAL' ? 'PARTIAL' : 'ONLINE',
-      paymentPolicyVersion: method === 'PARTIAL' ? policyConfig?.paymentPolicyVersion : undefined,
+      paymentPolicyVersion: method === 'PARTIAL' ? paymentConfig?.paymentPolicyVersion : undefined,
       guestEmail: email.trim() || undefined,
       guestIdProof: idProof,
       guestName: name.trim(),
@@ -442,24 +306,37 @@ export function BookingScreen({
 
     try {
       if (method !== 'PAY_AT_LODGE') {
-        const ready = readyPayment.ready;
-        if (!ready) return;
-        const { prepared } = ready;
         if (!session.user?.id) return;
-        hold.beginPayment();
-        try {
-          await preparePrepaidIntent(prepared.lockCode, ready.details);
-        } catch (cause) {
-          hold.cancelPayment();
-          throw cause;
+        const key = checkout.key(JSON.stringify([selection, method]));
+        const order = await holdPrepaidRoom(stay, key);
+        const actualTotal = order.paymentSnapshot?.totalAmount ?? order.amount / 100;
+        const actualPayable = order.amount / 100;
+        if (actualTotal !== total || actualPayable !== (method === 'PARTIAL' ? advance : total)) {
+          setServerTotal({ selection, amount: actualTotal });
+          if (method === 'PARTIAL') setQuotedAdvance({ selection, amount: actualPayable });
+          setNotice('The price changed. Review the updated amount before paying.');
+          return;
         }
-        await rememberPendingPayment(session.user.id, prepared.order.orderId);
-        referenceRef.current = prepared.order.referenceNumber ?? null;
-        activeOrder.current = prepared.order.orderId;
-        paymentTiming('payment_initiated', prepared.order.orderId);
-        resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
-        paymentTiming('razorpay_sdk_open', prepared.order.orderId, performance.now() - tappedAt);
-        const payment = await openRazorpay(prepared.order, {
+        const confirmedDetails = {
+          ...details,
+          paymentPolicyVersion:
+            order.paymentSnapshot?.configuration.paymentPolicyVersion ??
+            details.paymentPolicyVersion,
+        };
+        await preparePrepaidIntent(order.lockCode, confirmedDetails, order.orderId);
+        await rememberPendingPayment(session.user.id, order.orderId);
+        checkout.reset();
+        referenceRef.current = order.referenceNumber ?? null;
+        activeOrder.current = order.orderId;
+        paymentTiming('payment_initiated', order.orderId, undefined, undefined, key);
+        paymentTiming(
+          'razorpay_sdk_open',
+          order.orderId,
+          performance.now() - tappedAt,
+          undefined,
+          key,
+        );
+        const payment = await openRazorpay(order, {
           description: `${data?.lodge.name ?? ''} · ${room.name}`,
           email: details.guestEmail,
           name: details.guestName,
@@ -467,31 +344,35 @@ export function BookingScreen({
           themeColor: colors.primary,
         });
 
-        paymentTiming('checkout_callback_received', prepared.order.orderId);
-        resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
+        paymentTiming('checkout_callback_received', order.orderId, undefined, undefined, key);
+        resolution.verifying(order.orderId, referenceRef.current ?? undefined);
         captured = payment.paymentId;
-        const booking = await confirmPrepaidBooking(prepared.lockCode, ready.details, payment);
-        hold.consume();
+        const booking = await confirmPrepaidBooking(order.lockCode, confirmedDetails, payment);
         complete(booking.id, method, booking);
         resolution.clear();
-        if (session.user?.id) void clearPendingPayment(session.user.id).catch(() => undefined);
+        void clearPendingPayment(session.user.id, order.orderId).catch(() => undefined);
+        onBooked(booking.id, method);
       } else {
-        await hold.settled();
-        const booking = await bookPayAtLodge(stay, details);
+        const booking = await bookPayAtLodge(stay, details, checkout.key(selection));
         complete(booking.id, 'PAY_AT_LODGE', booking);
       }
     } catch (cause) {
       if (activeOrder.current) {
         const orderId = activeOrder.current;
-        if (cause instanceof PaymentDismissedError && (await settleDismissal(orderId))) return;
         const reference = referenceRef.current ?? undefined;
-        resolution.check(orderId, reference);
+        if (isExplicitPaymentFailure(cause)) resolution.failed(orderId, reference);
+        else resolution.uncertain(orderId, reference, isPaymentDismissal(cause));
         return;
       }
       if (captured === null && isRoomFullError(cause)) {
         setRoomTakenWhileBooking(true);
         return;
       }
+      if (
+        cause instanceof Error &&
+        /checkout expired|details changed|attempt changed/i.test(cause.message)
+      )
+        checkout.reset();
       setFailure(cause instanceof Error ? cause.message : t(detailStrings.tryAgain));
       setPaymentReference(captured);
     } finally {
@@ -499,14 +380,17 @@ export function BookingScreen({
     }
   }
 
-  if (outcome || failure || (resolution.state && resolution.state.phase !== 'VERIFYING'))
+  if (outcome || failure || resolution.state)
     return (
       <BookingOutcomeScreen
         success={Boolean(outcome)}
         busy={submitting && !outcome && resolution.state?.phase !== 'PENDING'}
         pending={
           !outcome &&
-          Boolean(resolution.state && !['FAILED', 'EXPIRED'].includes(resolution.state.phase))
+          Boolean(
+            resolution.state &&
+            !['SDK_FAILED', 'FAILED', 'EXPIRED'].includes(resolution.state.phase),
+          )
         }
         booking={outcome?.booking}
         continueLabel={
@@ -519,13 +403,15 @@ export function BookingScreen({
               : 'Booking request sent'
             : resolution.retryCheckout
               ? 'Resume secure checkout'
-              : resolution.state?.phase === 'FAILED'
+              : resolution.state?.phase === 'FAILED' || resolution.state?.phase === 'SDK_FAILED'
                 ? 'Payment failed'
                 : resolution.state?.phase === 'EXPIRED'
                   ? 'Payment order expired'
-                  : resolution.state
-                    ? 'Payment verification pending'
-                    : 'Booking needs attention'
+                  : resolution.state?.phase === 'VERIFYING'
+                    ? 'Verifying payment'
+                    : resolution.state
+                      ? 'Payment pending'
+                      : 'Booking needs attention'
         }
         message={
           outcome
@@ -537,7 +423,11 @@ export function BookingScreen({
         onContinue={() => {
           if (outcome) onBooked(outcome.id, outcome.method);
           else if (resolution.retryCheckout) void resumePayment(resolution.retryCheckout);
-          else if (resolution.state?.phase === 'PENDING' || resolution.state?.phase === 'VERIFYING')
+          else if (
+            resolution.state?.phase === 'PENDING' ||
+            resolution.state?.phase === 'VERIFYING' ||
+            resolution.state?.phase === 'SDK_FAILED'
+          )
             resolution.retry();
           else void submit();
         }}
@@ -546,6 +436,7 @@ export function BookingScreen({
             ? undefined
             : () => {
                 setFailure(null);
+                activeOrder.current = null;
                 resolution.clear();
               }
         }
@@ -883,9 +774,7 @@ export function BookingScreen({
       >
         <View>
           <Text color="inkMuted" variant="caption">
-            {method !== 'PAY_AT_LODGE' && hold.status === 'preparing'
-              ? t(bookingStrings.preparing)
-              : t(bookingStrings.total)}
+            {t(bookingStrings.total)}
           </Text>
           <Text color="primary" variant="price">
             {formatRupees(total)}
@@ -897,26 +786,24 @@ export function BookingScreen({
             idUploading ||
             submitting ||
             !anyAllowed ||
-            (method === 'PARTIAL' && !partialEligible) ||
-            (method !== 'PAY_AT_LODGE' && !readyPayment.ready)
+            (method === 'PARTIAL' && !partialEligible)
           }
           label={
-            method !== 'PAY_AT_LODGE' && !readyPayment.ready && !hold.error && !readyPayment.error
+            method !== 'PAY_AT_LODGE' && submitting
               ? 'Preparing secure checkout…'
               : method === 'PAY_AT_LODGE'
                 ? t(bookingStrings.sendRequest)
                 : `${t(bookingStrings.payNow)} ${formatRupees(method === 'PARTIAL' ? advance : total)}`
           }
-          loading={method === 'PAY_AT_LODGE' && submitting}
+          loading={submitting}
           style={styles.cta}
           onPress={() => void submit()}
         />
-        {method !== 'PAY_AT_LODGE' && (hold.error || readyPayment.error) ? (
-          <Button
-            label={`${hold.error ?? readyPayment.error} · Retry`}
-            onPress={hold.error ? hold.retry : readyPayment.retry}
-          />
-        ) : null}
+        <Button
+          label="Check previous payment"
+          disabled={submitting}
+          onPress={() => void recoverPreviousPayment()}
+        />
       </View>
 
       <DatesModal

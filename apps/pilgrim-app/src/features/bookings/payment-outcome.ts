@@ -23,11 +23,18 @@ export function isExplicitPaymentFailure(error: unknown): boolean {
   ].includes(reason ?? '');
 }
 
+export function isPaymentDismissal(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const sdk = error as { code?: number; name?: string };
+  return sdk.name === 'PaymentDismissedError' || sdk.code === 2;
+}
+
 export function paymentTiming(
   operation: string,
   orderId?: string,
   durationMs?: number,
   bookingId?: string,
+  correlationId?: string,
 ): void {
   // Correlation and timing only; never include SDK responses, signatures, or guest details.
   console.info(
@@ -35,6 +42,7 @@ export function paymentTiming(
       operation,
       orderId,
       bookingId,
+      correlationId,
       timestamp: Date.now(),
       durationMs: durationMs === undefined ? undefined : Math.round(durationMs),
     }),

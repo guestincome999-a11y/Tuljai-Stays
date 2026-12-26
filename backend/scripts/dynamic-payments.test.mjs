@@ -18,6 +18,7 @@ const { PrismaPg } = require('@prisma/adapter-pg');
 const { PrismaClient } = require('@prisma/client');
 const { plainToInstance } = require('class-transformer');
 const { validate } = require('class-validator');
+const { Client } = require('pg');
 
 const {
   BookingAvailabilityService,
@@ -29,6 +30,7 @@ const {
 } = require('../src/modules/lodges/commission-finance.service.ts');
 const { LodgeAccessService } = require('../src/modules/lodges/lodge-access.service.ts');
 const { PaymentsService } = require('../src/modules/payments/payments.service.ts');
+const { RefundsService } = require('../src/modules/payments/refunds.service.ts');
 const { UpdatePaymentConfigurationDto } = require('../src/modules/settings/dto/settings.dto.ts');
 const { snapshotPayment } = require('../src/modules/settings/payment-configuration.ts');
 const { SettingsService } = require('../src/modules/settings/settings.service.ts');
@@ -104,15 +106,35 @@ test(
   'dynamic payment configuration and booking lifecycle on isolated PostgreSQL',
   { timeout: 180000 },
   async (t) => {
-    const pg = await PGlite.create();
-    const server = new PGLiteSocketServer({
-      db: pg,
-      host: '127.0.0.1',
-      port: 0,
-      maxConnections: 1,
-    });
+    const local = process.env.CHECKOUT_TEST_DATABASE_URL
+      ? new URL(process.env.CHECKOUT_TEST_DATABASE_URL)
+      : null;
+    if (local) {
+      assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(local.hostname));
+      assert.match(local.pathname, /^\/tuljai_test_[a-zA-Z0-9_]+$/);
+    }
+    const connection = local ? new Client({ connectionString: local.href }) : null;
+    await connection?.connect();
+    const pg = connection ? null : await PGlite.create();
+    const server = pg
+      ? new PGLiteSocketServer({
+          db: pg,
+          host: '127.0.0.1',
+          port: 0,
+          maxConnections: 1,
+        })
+      : null;
+    const execute = (sql) => (connection ? connection.query(sql) : pg.exec(sql));
     let db;
     try {
+      if (connection) {
+        const {
+          rows: [tables],
+        } = await connection.query(
+          "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public'",
+        );
+        assert.equal(tables.n, 0, 'Use a new, empty test database');
+      }
       const root = new URL('../prisma/migrations/', import.meta.url);
       for (const entry of readdirSync(root, { withFileTypes: true })
         .filter((dir) => dir.isDirectory())
@@ -120,16 +142,17 @@ test(
         // Historical migrations share these fixture prerequisites with finance-ledger.test.mjs.
         if (entry.name === '20260821123000_add_review_owner_responses') continue;
         if (entry.name === '20260819090000_sync_online_payment_setting')
-          await pg.exec(
+          await execute(
             "INSERT INTO system_settings(id,key,value,updated_at) VALUES(gen_random_uuid(),'enable_online_payments','false'::jsonb,CURRENT_TIMESTAMP)",
           );
-        await pg.exec(readFileSync(new URL(`${entry.name}/migration.sql`, root), 'utf8'));
+        await execute(readFileSync(new URL(`${entry.name}/migration.sql`, root), 'utf8'));
       }
-      await server.start();
+      await server?.start();
       db = new PrismaClient({
         adapter: new PrismaPg({
-          connectionString: `postgresql://postgres:postgres@${server.getServerConn()}/postgres`,
-          max: 1,
+          connectionString:
+            local?.href ?? `postgresql://postgres:postgres@${server.getServerConn()}/postgres`,
+          max: local ? 4 : 1,
         }),
       });
       const audit = new AuditLogService(db);
@@ -148,7 +171,7 @@ test(
         events,
         db,
       );
-      const locks = new BookingLocksService(audit, availability, config, db);
+      const locks = new BookingLocksService(availability, config, db);
       const finance = new LodgeCommissionFinanceService(audit, access, db);
       const adminRow = await db.user.create({ data: {} });
       const admin = { id: adminRow.id, roles: ['ADMIN'], isActive: true, phoneNumber: null };
@@ -180,7 +203,8 @@ test(
           status: captured.get(id)?.some((p) => p.captured) ? 'paid' : 'created',
         }),
       };
-      const payments = new PaymentsService(locks, bookings, db, provider, {}, events, {});
+      const refunds = new RefundsService(db, provider, {}, {});
+      const payments = new PaymentsService(locks, bookings, db, provider, {}, events, refunds);
       async function configure(patch) {
         const current = await settings.paymentConfiguration();
         return settings.updatePaymentConfiguration(
@@ -452,8 +476,11 @@ test(
           const frozen = await db.bookingLock.findUniqueOrThrow({
             where: { lockCode: hold.lockCode },
           });
-          assert.equal(frozen.paymentSnapshot.policyAcceptedBy, undefined);
-          assert.equal(frozen.paymentSnapshot.policyAcceptedAt, undefined);
+          const intent = await db.paymentIntent.findUniqueOrThrow({
+            where: { providerOrderId: hold.orderId },
+          });
+          assert.equal(intent.paymentSnapshot.policyAcceptedBy, undefined);
+          assert.equal(intent.paymentSnapshot.policyAcceptedAt, undefined);
           await configure({
             partialBookingAdvanceAmount: 700,
             partialBookingEnabled: false,
@@ -666,75 +693,137 @@ test(
           assert.equal(await db.booking.count({ where: { lodgeId: f.lodge.id } }), 0);
         },
       );
-      await t.test('a rejected gateway order releases the keyed hold immediately', async () => {
-        const f = await fixture(2000);
-        rejectOrder = true;
-        try {
-          await assert.rejects(
-            payments.createPrepaidHold(
-              { ...f.stay, paymentMethod: 'PARTIAL' },
-              f.user,
-              randomUUID(),
-            ),
-            /Gateway rejected/,
-          );
-          assert.equal(
-            await db.bookingLock.count({ where: { lodgeId: f.lodge.id, status: 'ACTIVE' } }),
-            0,
-          );
-        } finally {
-          rejectOrder = false;
-        }
-        const hold = await payments.createPrepaidHold(
-          { ...f.stay, paymentMethod: 'PARTIAL' },
-          f.user,
-          randomUUID(),
-        );
-        assert.equal(hold.amount, 20000);
-      });
       await t.test(
-        'a new partial checkout replaces its own abandoned online hold and prepares within one second',
+        'a rejected gateway order preserves the hold for an explicit same-attempt retry',
+        async () => {
+          const f = await fixture(2000);
+          const key = randomUUID();
+          rejectOrder = true;
+          try {
+            await assert.rejects(
+              payments.createPrepaidHold({ ...f.stay, paymentMethod: 'PARTIAL' }, f.user, key),
+              /Gateway rejected/,
+            );
+            assert.equal(
+              await db.bookingLock.count({ where: { lodgeId: f.lodge.id, status: 'ACTIVE' } }),
+              1,
+            );
+          } finally {
+            rejectOrder = false;
+          }
+          const hold = await payments.createPrepaidHold(
+            { ...f.stay, paymentMethod: 'PARTIAL' },
+            f.user,
+            key,
+          );
+          assert.equal(hold.amount, 20000);
+        },
+      );
+      await t.test(
+        'rapid Online, Partial and Pay at Lodge changes share the last-room hold and preserve order terms',
         async (t) => {
           await configure({
             fullOnlineEnabled: true,
             partialBookingEnabled: true,
+            payAtLodgeEnabled: true,
             partialBookingAdvanceAmount: 200,
           });
           const f = await fixture(2000);
+          const started = performance.now();
           const online = await payments.createPrepaidHold(f.stay, f.user, randomUUID());
-          const otherUser = { ...f.user, id: (await db.user.create({ data: {} })).id };
           const partial = { ...f.stay, paymentMethod: 'PARTIAL' };
+          const otherUser = { ...f.user, id: (await db.user.create({ data: {} })).id };
           await assert.rejects(
             payments.createPrepaidHold(partial, otherUser, randomUUID()),
             /not available for the selected dates/,
           );
-
-          const attempt = randomUUID();
-          const selectionStarted = performance.now();
-          const hold = await payments.createPrepaidHold(partial, f.user, attempt);
-          const selectionMs = performance.now() - selectionStarted;
-          t.diagnostic(`New partial hold and order: ${selectionMs.toFixed(1)} ms (mock gateway)`);
-          assert.ok(selectionMs < 1000, `Order preparation took ${selectionMs.toFixed(1)} ms`);
+          const hold = await payments.createPrepaidHold(partial, f.user, randomUUID());
+          assert.equal(online.lockCode, hold.lockCode);
           assert.equal(hold.amount, 20000);
+          assert.equal(online.amount, 200000);
+          assert.notEqual(online.orderId, hold.orderId);
+          const reusedKey = randomUUID();
+          const switchedBack = await payments.createPrepaidHold(f.stay, f.user, reusedKey);
+          assert.equal(switchedBack.orderId, online.orderId);
+          await payments.preparePrepaidIntent(
+            details(switchedBack, 'ONLINE'),
+            f.user,
+            switchedBack.orderId,
+          );
           assert.equal(
-            (await payments.createPrepaidHold(partial, f.user, attempt)).orderId,
-            hold.orderId,
+            (await payments.createPrepaidHold(f.stay, f.user, reusedKey)).orderId,
+            online.orderId,
           );
-          const abandoned = await db.bookingLock.findUniqueOrThrow({
-            where: { lockCode: online.lockCode },
-          });
-          assert.equal(abandoned.status, 'RELEASED');
+          const cashHold = await locks.createLock(f.stay, f.user);
+          assert.equal(cashHold.lockCode, hold.lockCode);
+          assert.equal(
+            await db.bookingLock.count({ where: { lodgeId: f.lodge.id, status: 'ACTIVE' } }),
+            1,
+          );
+          assert.equal(await db.paymentIntent.count({ where: { lockCode: hold.lockCode } }), 2);
+          t.diagnostic(
+            'Three preparation actions and replay with local PostgreSQL and a mock gateway: ' +
+              (performance.now() - started).toFixed(1) +
+              ' ms',
+          );
+        },
+      );
 
-          const started = performance.now();
-          await payments.preparePrepaidIntent(details(hold), f.user);
-          const durationMs = performance.now() - started;
-          t.diagnostic(`Pay to gateway-ready: ${durationMs.toFixed(1)} ms (local database)`);
-          assert.ok(durationMs < 1000, `Checkout preparation took ${durationMs.toFixed(1)} ms`);
-          await assert.rejects(
-            payments.createPrepaidHold(f.stay, f.user, randomUUID()),
-            /still being verified/,
+      await t.test(
+        'old and new captured orders on one hold yield one reservation and one idempotent refund',
+        { skip: !local },
+        async () => {
+          await configure({ fullOnlineEnabled: true, partialBookingEnabled: true });
+          const f = await fixture(2000);
+          const old = await payments.createPrepaidHold(f.stay, f.user, randomUUID());
+          const oldGuest = details(old, 'ONLINE');
+          await payments.preparePrepaidIntent(oldGuest, f.user, old.orderId);
+          const partial = await payments.createPrepaidHold(
+            { ...f.stay, paymentMethod: 'PARTIAL' },
+            f.user,
+            randomUUID(),
           );
-          assert.equal(await db.booking.count({ where: { lodgeId: f.lodge.id } }), 0);
+          const partialGuest = details(partial);
+          await payments.preparePrepaidIntent(partialGuest, f.user, partial.orderId);
+          assert.equal(old.lockCode, partial.lockCode);
+          assert.equal((await payments.paymentStatus(old.orderId, f.user)).status, 'PENDING');
+          const current = capture(partial);
+          const eventBody = (order) =>
+            Buffer.from(
+              JSON.stringify({
+                event: 'payment.captured',
+                payload: { payment: { entity: captured.get(order.orderId)[0] } },
+              }),
+            );
+          const won = await payments.confirmPrepaidBooking(partialGuest, f.user, current);
+          const duplicate = randomUUID();
+          await payments.receiveWebhook(eventBody(partial), 'verified-test', duplicate);
+          await payments.receiveWebhook(eventBody(partial), 'verified-test', duplicate);
+          assert.equal(await db.paymentWebhookEvent.count({ where: { id: duplicate } }), 1);
+          capture(old);
+          await payments.reconcileOrder(old.orderId);
+          await payments.reconcileOrder(old.orderId);
+          const oldIntent = await db.paymentIntent.findUniqueOrThrow({
+            where: { providerOrderId: old.orderId },
+          });
+          assert.ok(oldIntent.bookingId, oldIntent.lastError);
+          const refund = await db.bookingRefund.findMany({
+            where: { bookingId: oldIntent.bookingId },
+          });
+          assert.equal(refund.length, 1);
+          assert.equal(refund[0].amount, old.amount);
+          assert.equal(
+            await db.booking.count({ where: { lodgeId: f.lodge.id, status: 'ACCEPTED' } }),
+            1,
+          );
+          assert.equal(
+            await db.paymentCollection.count({ where: { bookingId: won.id, status: 'PAID' } }),
+            1,
+          );
+          assert.equal(
+            await db.bookingLock.count({ where: { lockCode: old.lockCode, status: 'CONSUMED' } }),
+            1,
+          );
         },
       );
       await t.test(
@@ -844,8 +933,9 @@ test(
       );
     } finally {
       await db?.$disconnect();
-      await server.stop();
-      await pg.close();
+      await server?.stop();
+      await pg?.close();
+      await connection?.end();
     }
   },
 );

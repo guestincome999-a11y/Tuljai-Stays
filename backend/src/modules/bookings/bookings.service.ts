@@ -146,7 +146,7 @@ export class BookingsService {
 
     if (dto.paymentMethod === 'PARTIAL')
       throw new BadRequestException('Partial bookings require a verified prepaid order');
-    if (lock.providerOrderId)
+    if (lock.providerOrderId && dto.paymentMethod === 'ONLINE')
       throw new BadRequestException('This hold requires prepaid payment confirmation');
     const prior = await this.prisma.booking.findUnique({
       where: { sourceLockId: lock.id },
@@ -179,7 +179,6 @@ export class BookingsService {
       dto.guestIdProofMimeType,
     );
 
-    let createdNow = false;
     const booking = await this.prisma.$transaction(async (tx) => {
       await lockInventory(tx, lock.roomTypeId);
       const prior = await tx.booking.findUnique({
@@ -189,13 +188,10 @@ export class BookingsService {
       if (prior) return prior;
       const claimed = await tx.bookingLock.updateMany({
         where: { id: lock.id, status: 'ACTIVE', expiresAt: { gt: new Date() } },
-        data: { status: 'CONSUMED' },
+        data: { status: 'CONSUMED', paymentProtected: false },
       });
       if (claimed.count !== 1) throw new ConflictException('Booking hold is no longer active');
 
-      const pricedRoomType = await tx.roomType.findUniqueOrThrow({
-        where: { id: lock.roomTypeId },
-      });
       const freshAvailability = await this.availabilityService.getAvailability(
         lock.lodgeId,
         lock.roomTypeId,
@@ -208,16 +204,7 @@ export class BookingsService {
       const terms = snapshotPayment(
         await readPaymentConfiguration(tx),
         dto.paymentMethod,
-        (
-          await calculateStayPrice(
-            tx,
-            lock.roomTypeId,
-            pricedRoomType.basePrice,
-            lock.checkInDate,
-            lock.checkOutDate,
-            pricedRoomType.festivalPrice,
-          )
-        ).toNumber(),
+        Number(freshAvailability.priceSummary?.totalAmount),
       );
       const created = await tx.booking.create({
         data: {
@@ -259,10 +246,6 @@ export class BookingsService {
         },
         include: this.bookingInclude,
       });
-      await tx.bookingLock.update({
-        data: { status: 'CONSUMED' },
-        where: { id: lock.id },
-      });
       await tx.bookingHistory.create({
         data: {
           action: 'BOOKING_CREATED',
@@ -284,16 +267,11 @@ export class BookingsService {
           entityType: 'booking',
         },
       });
-      createdNow = true;
+      await tx.bookingDeliveryJob.create({
+        data: { bookingId: created.id, type: 'CONFIRMATION_EVENTS', operation: 'request' },
+      });
       return created;
     });
-
-    if (!createdNow) return this.toBooking(booking);
-    await this.notificationEventsService
-      .bookingCreated(booking.id)
-      .catch(() =>
-        this.logger.warn('Booking notification failed; committed state remains available'),
-      );
 
     return this.toBooking(booking);
   }
@@ -313,11 +291,23 @@ export class BookingsService {
     amount: number;
     paymentSnapshot: Prisma.JsonValue;
     lockId: string;
-    orderAmount: number | null;
-    providerOrderId: string | null;
+    expiresAt: Date;
   }> {
     const lock = await db.bookingLock.findFirst({
-      include: { lodge: true, roomType: true },
+      select: {
+        id: true,
+        roomTypeId: true,
+        checkInDate: true,
+        checkOutDate: true,
+        expiresAt: true,
+        paymentSnapshot: true,
+        lodge: {
+          select: { deletedAt: true, isActive: true, status: true, verificationStatus: true },
+        },
+        roomType: {
+          select: { isActive: true, deletedAt: true, basePrice: true, festivalPrice: true },
+        },
+      },
       where: {
         lockCode,
         status: 'ACTIVE',
@@ -339,34 +329,20 @@ export class BookingsService {
       throw new BadRequestException('Room type is not available');
     }
 
-    const available = await this.availabilityService.countAvailableRooms({
-      db,
-      lodgeId: lock.lodgeId,
-      roomTypeId: lock.roomTypeId,
-      checkInDate: lock.checkInDate,
-      checkOutDate: lock.checkOutDate,
-      excludeLockId: lock.id,
-    });
-    if (!available) throw new ConflictException('Room type is no longer available');
-
     return {
       paymentSnapshot: lock.paymentSnapshot,
-      amount:
-        paymentSnapshot(lock.paymentSnapshot)?.totalAmount ??
-        lock.orderAmount?.toNumber() ??
-        (
-          await calculateStayPrice(
-            db,
-            lock.roomTypeId,
-            lock.roomType.basePrice,
-            lock.checkInDate,
-            lock.checkOutDate,
-            lock.roomType.festivalPrice,
-          )
-        ).toNumber(),
+      amount: (
+        await calculateStayPrice(
+          db,
+          lock.roomTypeId,
+          lock.roomType.basePrice,
+          lock.checkInDate,
+          lock.checkOutDate,
+          lock.roomType.festivalPrice,
+        )
+      ).toNumber(),
       lockId: lock.id,
-      orderAmount: lock.orderAmount?.toNumber() ?? null,
-      providerOrderId: lock.providerOrderId,
+      expiresAt: lock.expiresAt,
     };
   }
 
@@ -431,6 +407,7 @@ export class BookingsService {
     this.logger.log({
       operation: 'booking_transaction_completed',
       bookingId: booking.id,
+      orderId: payment.providerOrderId,
       durationMs: Math.round(performance.now() - started),
       replayed: !result.created_now,
     });

@@ -83,6 +83,7 @@ export interface PrepaidOrder {
   currency: string;
   /** Tracking number for support, known as soon as the order exists. */
   referenceNumber?: string;
+  expiresAt?: string;
 }
 
 export async function checkAvailability(input: BookingLockRequest): Promise<AvailabilityResponse> {
@@ -94,8 +95,15 @@ export async function checkAvailability(input: BookingLockRequest): Promise<Avai
   );
 }
 
-export async function createBookingLock(input: BookingLockRequest): Promise<BookingLock> {
-  return apiClient.post<BookingLock>('/bookings/lock', input);
+export async function createBookingLock(
+  input: BookingLockRequest,
+  idempotencyKey?: string,
+): Promise<BookingLock> {
+  return apiClient.request<BookingLock>('/bookings/lock', {
+    method: 'POST',
+    body: input,
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+  });
 }
 
 export async function createBooking(input: CreateBookingRequest): Promise<Booking> {
@@ -260,7 +268,9 @@ async function enrichBooking(
 }
 
 /** Must succeed before checkout opens; required for server-only recovery. */
-export async function preparePrepaidIntent(input: CreateBookingRequest): Promise<void> {
+export async function preparePrepaidIntent(
+  input: CreateBookingRequest & { orderId?: string },
+): Promise<void> {
   await apiClient.post('/payments/prepaid/prepare', {
     ...input,
     paymentMethod: input.paymentMethod ?? 'ONLINE',

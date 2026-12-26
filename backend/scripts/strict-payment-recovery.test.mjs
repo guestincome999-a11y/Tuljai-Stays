@@ -171,13 +171,13 @@ function harness({
   };
 }
 
-test('definitive failure resolves before ten minutes and releases the protected hold atomically', async () => {
+test('definitive failure resolves independently of the shared hold', async () => {
   const h = harness();
   await h.service.reconcileOrder('order_test');
   assert.equal(h.intent.status, 'FAILED');
   assert.equal(h.intent.lastError, 'GATEWAY_VERIFIED_UNPAID');
-  assert.equal(h.hold.status, 'EXPIRED');
-  assert.equal(h.hold.paymentProtected, false);
+  assert.equal(h.hold.status, 'ACTIVE');
+  assert.equal(h.hold.paymentProtected, true);
   assert.equal(h.audits.length, 1);
   assert.equal((await h.service.paymentStatus('order_test', user)).newCheckoutAllowed, true);
 });
@@ -193,7 +193,7 @@ test('all failures after ten minutes unlock; no-attempt orders expire only after
     });
     await empty.service.reconcileOrder('order_test');
     assert.equal(empty.intent.status, age ? 'EXPIRED' : 'PENDING');
-    assert.equal(empty.hold.paymentProtected, !age);
+    assert.equal(empty.hold.paymentProtected, true);
   }
 });
 for (const state of ['created', 'authorized'])
@@ -313,10 +313,9 @@ test('active durable lease prevents simultaneous processing; stale lease is recl
   assert.equal(h.stats().reads, 1);
   assert.equal(h.intent.status, 'FAILED');
 });
-test('hold release and scheduled expiry cannot remove protected inventory', async () => {
+test('explicit release is owner-scoped and scheduled expiry frees even prepared holds', async () => {
   const filters = [];
   const locks = new BookingLocksService(
-    {},
     {},
     {},
     {
@@ -330,5 +329,8 @@ test('hold release and scheduled expiry cannot remove protected inventory', asyn
   );
   await locks.releaseLock('hold', user);
   await locks.expireLocks();
-  assert.ok(filters.every((f) => f.paymentProtected === false));
+  assert.equal(filters[0].pilgrimUserId, user.id);
+  assert.equal(filters[0].paymentProtected, false);
+  assert.ok(filters[1].expiresAt.lte);
+  assert.equal(filters[1].paymentProtected, undefined);
 });

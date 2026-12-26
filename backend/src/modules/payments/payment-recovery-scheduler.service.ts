@@ -18,7 +18,7 @@ export class PaymentRecoverySchedulerService implements OnModuleInit, OnModuleDe
   ) {}
   public onModuleInit(): void {
     // Every cycle reads the database even when idle, which counts toward Render bandwidth.
-    // Webhooks and the app's own status checks reconcile immediately, so 30s is plenty here.
+    // Signed webhooks can settle immediately; this worker covers missing or delayed events.
     const cycle = () => {
       if (this.running) return;
       this.running = true;

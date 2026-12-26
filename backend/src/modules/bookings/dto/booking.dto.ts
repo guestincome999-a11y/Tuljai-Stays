@@ -19,8 +19,9 @@ import {
 
 export class CreateBookingLockDto {
   @IsOptional() @IsIn(['ONLINE', 'PARTIAL']) paymentMethod?: 'ONLINE' | 'PARTIAL';
-  @IsString() lodgeId!: string;
-  @IsString() roomTypeId!: string;
+  @IsUUID() lodgeId!: string;
+  @IsUUID() roomTypeId!: string;
+  @IsOptional() @IsInt() @Equals(1) roomQuantity?: 1;
   @IsDateString() checkInDate!: string;
   @IsDateString() checkOutDate!: string;
 }
