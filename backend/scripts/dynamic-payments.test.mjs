@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -691,6 +692,51 @@ test(
         );
         assert.equal(hold.amount, 20000);
       });
+      await t.test(
+        'a new partial checkout replaces its own abandoned online hold and prepares within one second',
+        async (t) => {
+          await configure({
+            fullOnlineEnabled: true,
+            partialBookingEnabled: true,
+            partialBookingAdvanceAmount: 200,
+          });
+          const f = await fixture(2000);
+          const online = await payments.createPrepaidHold(f.stay, f.user, randomUUID());
+          const otherUser = { ...f.user, id: (await db.user.create({ data: {} })).id };
+          const partial = { ...f.stay, paymentMethod: 'PARTIAL' };
+          await assert.rejects(
+            payments.createPrepaidHold(partial, otherUser, randomUUID()),
+            /not available for the selected dates/,
+          );
+
+          const attempt = randomUUID();
+          const selectionStarted = performance.now();
+          const hold = await payments.createPrepaidHold(partial, f.user, attempt);
+          const selectionMs = performance.now() - selectionStarted;
+          t.diagnostic(`New partial hold and order: ${selectionMs.toFixed(1)} ms (mock gateway)`);
+          assert.ok(selectionMs < 1000, `Order preparation took ${selectionMs.toFixed(1)} ms`);
+          assert.equal(hold.amount, 20000);
+          assert.equal(
+            (await payments.createPrepaidHold(partial, f.user, attempt)).orderId,
+            hold.orderId,
+          );
+          const abandoned = await db.bookingLock.findUniqueOrThrow({
+            where: { lockCode: online.lockCode },
+          });
+          assert.equal(abandoned.status, 'RELEASED');
+
+          const started = performance.now();
+          await payments.preparePrepaidIntent(details(hold), f.user);
+          const durationMs = performance.now() - started;
+          t.diagnostic(`Pay to gateway-ready: ${durationMs.toFixed(1)} ms (local database)`);
+          assert.ok(durationMs < 1000, `Checkout preparation took ${durationMs.toFixed(1)} ms`);
+          await assert.rejects(
+            payments.createPrepaidHold(f.stay, f.user, randomUUID()),
+            /still being verified/,
+          );
+          assert.equal(await db.booking.count({ where: { lodgeId: f.lodge.id } }), 0);
+        },
+      );
       await t.test(
         'set-off reconciles less, equal, excess and disabled advances without treating lodge balances as cash',
         async () => {

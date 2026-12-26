@@ -109,18 +109,23 @@ export class BookingsService {
   ): Promise<void> {
     if (!['ONLINE', 'PARTIAL'].includes(dto.paymentMethod))
       throw new BadRequestException('Online payment is required');
-    const roomType = await this.prisma.roomType.findUniqueOrThrow({ where: { id: roomTypeId } });
+    const [roomType] = await Promise.all([
+      this.prisma.roomType.findUniqueOrThrow({
+        where: { id: roomTypeId },
+        select: { capacityAdults: true, capacityChildren: true },
+      }),
+      this.guestIdProofService.assertOwnedUpload(
+        user.id,
+        dto.guestIdProofStoragePath,
+        dto.guestIdProofMimeType,
+      ),
+    ]);
     if (
       dto.numberOfAdults > roomType.capacityAdults ||
       dto.numberOfChildren > roomType.capacityChildren
     ) {
       throw new BadRequestException('Guest count exceeds room capacity');
     }
-    await this.guestIdProofService.assertOwnedUpload(
-      user.id,
-      dto.guestIdProofStoragePath,
-      dto.guestIdProofMimeType,
-    );
   }
 
   public async createBooking(dto: CreateBookingDto, user: AuthenticatedUser): Promise<Booking> {
@@ -322,34 +327,43 @@ export class BookingsService {
     });
 
     if (!lock) throw new BadRequestException('Booking lock is invalid or expired');
-    if (lock.lodge.status !== 'VERIFIED' || lock.lodge.verificationStatus !== 'VERIFIED') {
+    if (
+      lock.lodge.deletedAt ||
+      !lock.lodge.isActive ||
+      lock.lodge.status !== 'VERIFIED' ||
+      lock.lodge.verificationStatus !== 'VERIFIED'
+    ) {
       throw new BadRequestException('Lodge is not available for booking');
     }
     if (!lock.roomType.isActive || lock.roomType.deletedAt) {
       throw new BadRequestException('Room type is not available');
     }
 
-    const availability = await this.availabilityService.getAvailability(
-      lock.lodgeId,
-      lock.roomTypeId,
-      lock.checkInDate.toISOString().slice(0, 10),
-      lock.checkOutDate.toISOString().slice(0, 10),
-      { excludeLockId: lock.id, db },
-    );
-    if (!availability.available) throw new ConflictException('Room type is no longer available');
+    const available = await this.availabilityService.countAvailableRooms({
+      db,
+      lodgeId: lock.lodgeId,
+      roomTypeId: lock.roomTypeId,
+      checkInDate: lock.checkInDate,
+      checkOutDate: lock.checkOutDate,
+      excludeLockId: lock.id,
+    });
+    if (!available) throw new ConflictException('Room type is no longer available');
 
     return {
       paymentSnapshot: lock.paymentSnapshot,
-      amount: (
-        await calculateStayPrice(
-          db,
-          lock.roomTypeId,
-          lock.roomType.basePrice,
-          lock.checkInDate,
-          lock.checkOutDate,
-          lock.roomType.festivalPrice,
-        )
-      ).toNumber(),
+      amount:
+        paymentSnapshot(lock.paymentSnapshot)?.totalAmount ??
+        lock.orderAmount?.toNumber() ??
+        (
+          await calculateStayPrice(
+            db,
+            lock.roomTypeId,
+            lock.roomType.basePrice,
+            lock.checkInDate,
+            lock.checkOutDate,
+            lock.roomType.festivalPrice,
+          )
+        ).toNumber(),
       lockId: lock.id,
       orderAmount: lock.orderAmount?.toNumber() ?? null,
       providerOrderId: lock.providerOrderId,

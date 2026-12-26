@@ -97,10 +97,12 @@ test('a pending payment for another stay remains saved without blocking the sele
     roomTypeId: 'room',
     checkInDate: '2026-12-18',
     checkOutDate: '2026-12-19',
+    paymentMethod: 'PARTIAL',
   };
   assert.equal(await h.restorePendingPayment('user', scope), null);
   assert.equal(await h.readPendingPayment('user'), 'different-stay');
   assert.equal(requested.lodgeId, scope.lodgeId);
   assert.equal(requested.checkInDate, scope.checkInDate);
   assert.equal(requested.orderId, 'different-stay');
+  assert.equal('paymentMethod' in requested, false);
 });

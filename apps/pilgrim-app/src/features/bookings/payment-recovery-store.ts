@@ -49,12 +49,19 @@ export async function restorePendingPayment(
   scope?: BookingLockRequest,
 ): Promise<string | null> {
   const saved = await readPendingPayment(userId);
+  const { lodgeId, roomTypeId, checkInDate, checkOutDate } = scope ?? {};
   let result: { orderId: string | null; keepSavedReference?: boolean };
   try {
     result = await apiClient.get<{ orderId: string | null; keepSavedReference?: boolean }>(
       '/payments/pending-reference',
       {
-        params: { ...scope, ...(saved ? { orderId: saved } : {}) },
+        params: {
+          lodgeId,
+          roomTypeId,
+          checkInDate,
+          checkOutDate,
+          ...(saved ? { orderId: saved } : {}),
+        },
       },
     );
   } catch (error) {

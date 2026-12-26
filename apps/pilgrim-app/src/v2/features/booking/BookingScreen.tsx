@@ -158,11 +158,7 @@ export function BookingScreen({
     shouldDiscard: () => holdActiveRef.current,
   });
 
-  const selectedCount = room ? counts[room.id] : undefined;
-  const roomFull =
-    hold.roomFull ||
-    (!hold.order && hold.status !== 'preparing' && selectedCount === 0) ||
-    roomTakenWhileBooking;
+  const roomFull = (method !== 'PAY_AT_LODGE' && hold.roomFull) || roomTakenWhileBooking;
   const priceQuote = useStayPrice(stay, fetchAvailability);
   const estimate = priceQuote.amount ?? (room ? Number(room.basePrice) * nights : 0);
   // Once the hold exists, the order amount (in paise) is the exact figure Razorpay will charge.
@@ -359,14 +355,15 @@ export function BookingScreen({
   async function submit() {
     if (submitLock.current) return;
     submitLock.current = true;
+    const tappedAt = performance.now();
     try {
-      await performSubmit();
+      await performSubmit(tappedAt);
     } finally {
       submitLock.current = false;
     }
   }
 
-  async function performSubmit() {
+  async function performSubmit(tappedAt: number) {
     if (session.user?.id && !(method !== 'PAY_AT_LODGE' && readyPayment.ready)) {
       setSubmitting(true);
       try {
@@ -461,6 +458,7 @@ export function BookingScreen({
         activeOrder.current = prepared.order.orderId;
         paymentTiming('payment_initiated', prepared.order.orderId);
         resolution.verifying(prepared.order.orderId, referenceRef.current ?? undefined);
+        paymentTiming('razorpay_sdk_open', prepared.order.orderId, performance.now() - tappedAt);
         const payment = await openRazorpay(prepared.order, {
           description: `${data?.lodge.name ?? ''} · ${room.name}`,
           email: details.guestEmail,
@@ -677,11 +675,11 @@ export function BookingScreen({
                   <Text color="inkMuted" variant="caption">
                     {item.capacityAdults + item.capacityChildren} {t(detailStrings.guests)}
                   </Text>
-                  {left === 0 ? (
+                  {(selected ? roomFull : left === 0) ? (
                     <Text color="danger" variant="label">
                       {t(bookingStrings.soldOut)}
                     </Text>
-                  ) : left !== undefined && left <= 3 ? (
+                  ) : left !== undefined && left > 0 && left <= 3 ? (
                     <Text color="accent" variant="label">
                       {left} {t(bookingStrings.roomsLeft)}
                     </Text>

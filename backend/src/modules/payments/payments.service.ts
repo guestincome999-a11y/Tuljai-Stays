@@ -273,21 +273,25 @@ export class PaymentsService {
 
   /** Freeze validated guest details before opening checkout, so recovery needs no app callback. */
   public async preparePrepaidIntent(dto: CreateBookingDto, user: AuthenticatedUser) {
-    const lock = await this.prisma.bookingLock.findFirst({
-      where: {
-        lockCode: dto.lockCode,
-        pilgrimUserId: user.id,
-      },
-    });
+    const [lock, existing] = await Promise.all([
+      this.prisma.bookingLock.findFirst({
+        where: { lockCode: dto.lockCode, pilgrimUserId: user.id },
+      }),
+      this.prisma.paymentIntent.findFirst({
+        where: { lockCode: dto.lockCode, pilgrimUserId: user.id },
+      }),
+    ]);
     if (!lock?.providerOrderId || lock.orderAmount === null)
       throw new BadRequestException('Payment hold not found');
-    const existing = await this.prisma.paymentIntent.findUnique({
-      where: { providerOrderId: lock.providerOrderId },
-    });
-    if (existing?.status === 'CONFIRMED') return { ready: true };
+    if (existing?.providerOrderId === lock.providerOrderId && existing.status === 'CONFIRMED')
+      return { ready: true };
     if (lock.status !== 'ACTIVE' || lock.expiresAt <= new Date())
       throw new BadRequestException('Payment hold expired; check payment status before retrying');
-    if (existing?.guestDetails && JSON.stringify(existing.guestDetails) === JSON.stringify(dto))
+    if (
+      existing?.providerOrderId === lock.providerOrderId &&
+      existing.guestDetails &&
+      JSON.stringify(existing.guestDetails) === JSON.stringify(dto)
+    )
       return { ready: true };
     const storedTerms = paymentSnapshot(lock.paymentSnapshot);
     const terms = storedTerms ? { ...storedTerms } : null;
@@ -984,28 +988,28 @@ export class PaymentsService {
     user: AuthenticatedUser,
     mode: 'ONLINE' | 'PARTIAL' = 'ONLINE',
   ) {
-    await this.prisma.$transaction(async (tx) => {
+    const initial = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM booking_locks WHERE lock_code=${lockCode} AND pilgrim_user_id=${user.id}::uuid FOR UPDATE`;
       const resolved = await this.bookingsService.resolveLockForPrepay(lockCode, user, tx);
       if (resolved.providerOrderId && !resolved.paymentSnapshot) {
         if (mode !== 'ONLINE')
           throw new ConflictException('Existing full-payment order cannot change mode');
-        return;
+        return resolved;
       }
       const existing = paymentSnapshot(resolved.paymentSnapshot);
       if (existing) {
         if (existing.mode !== mode)
           throw new ConflictException('Payment mode changed; create a new hold');
-        return;
+        return resolved;
       }
       const terms = snapshotPayment(await readPaymentConfiguration(tx), mode, resolved.amount);
       await tx.bookingLock.update({
         where: { id: resolved.lockId },
         data: { paymentSnapshot: terms as unknown as Prisma.InputJsonValue },
       });
+      return { ...resolved, paymentSnapshot: terms as unknown as Prisma.JsonValue };
     });
 
-    const initial = await this.bookingsService.resolveLockForPrepay(lockCode, user);
     const initialTerms = paymentSnapshot(initial.paymentSnapshot);
     const preparedOrder = initial.providerOrderId
       ? null

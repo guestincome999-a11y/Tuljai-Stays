@@ -111,6 +111,21 @@ export class BookingLocksService {
           return existing;
         }
       }
+      // An abandoned checkout may still have an order for this same stay.
+      // A payment that was opened is protected above and must be reconciled.
+      await tx.bookingLock.updateMany({
+        where: {
+          pilgrimUserId: user.id,
+          lodgeId: dto.lodgeId,
+          roomTypeId: dto.roomTypeId,
+          checkInDate,
+          checkOutDate,
+          status: 'ACTIVE',
+          paymentProtected: false,
+          OR: [{ checkoutAttemptKey: { not: null } }, { providerOrderId: { not: null } }],
+        },
+        data: { status: 'RELEASED', expiresAt: new Date() },
+      });
       const availability = await this.availabilityService.getAvailability(
         dto.lodgeId,
         dto.roomTypeId,

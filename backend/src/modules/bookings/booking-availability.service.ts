@@ -210,7 +210,7 @@ export class BookingAvailabilityService {
     return !(await this.hasRoomConflict(input));
   }
 
-  private async countAvailableRooms(input: {
+  public async countAvailableRooms(input: {
     db?: Prisma.TransactionClient;
     checkInDate: Date;
     checkOutDate: Date;
