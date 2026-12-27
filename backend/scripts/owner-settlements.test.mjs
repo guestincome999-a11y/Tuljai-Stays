@@ -297,7 +297,7 @@ test(
         await call(stranger, 'GET', revenuePath, undefined, 403);
         const missing = await call(adminUser, 'GET', adminPath, undefined, 200);
         assert.equal(missing.data.account, null);
-        assert.equal(missing.data.automaticPayoutAvailable, false);
+
         assert.equal(missing.data.outstanding, '900.00');
         assert.equal(missing.headers['cache-control'], 'no-store');
         await call(adminUser, 'POST', recordPath, manualSettlement(randomUUID()), 400);

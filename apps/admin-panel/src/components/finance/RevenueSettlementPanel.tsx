@@ -193,7 +193,9 @@ export function RecordOwnerSettlementDialog({
       return;
     }
     // Start the clipboard write in the click gesture so the authorized fetch can finish asynchronously.
-    const text = number.then(({ accountNumber }) => new Blob([accountNumber], { type: 'text/plain' }));
+    const text = number.then(
+      ({ accountNumber }) => new Blob([accountNumber], { type: 'text/plain' }),
+    );
     await Promise.all([text, clipboard.write([new ClipboardItem({ 'text/plain': text })])]);
     if (active.current) setNotice('Account number copied.');
   }
@@ -364,9 +366,7 @@ export function RecordOwnerSettlementDialog({
                             className="fin-btn fin-btn-sm fin-btn-soft"
                             type="button"
                             disabled={busy}
-                            onClick={() =>
-                              revealed ? hideAccount() : void run(showBankNumber)
-                            }
+                            onClick={() => (revealed ? hideAccount() : void run(showBankNumber))}
                           >
                             {revealed ? 'Hide account number' : 'Show account number'}
                           </button>
@@ -424,9 +424,6 @@ export function RecordOwnerSettlementDialog({
                     </button>
                   </>
                 )}
-                {!context.automaticPayoutAvailable ? (
-                  <p className="fin-text">Automatic Razorpay payouts are unavailable.</p>
-                ) : null}
               </section>
               {context.requiresReview ? (
                 <p role="alert">

@@ -30,11 +30,9 @@ All paths are under `/api`.
 | `GET /owner/lodges/:id/finance/settlements/:settlementId/export` | Existing export route. Uses the recorded status and original masked destination.                                                       |
 | `GET /admin/lodges/:id/commission/report`                        | Existing lodge finance report. Includes settlement status and history.                                                                 |
 
-## Razorpay
+## Owner App updates
 
-This version supports manual bank and UPI transfers. Automatic payouts and genuine account verification are unavailable in the existing integration. The Owner App labels supplied accounts **Added**. The Admin Panel reports that automatic payouts are unavailable.
-
-A future automatic flow requires an activated RazorpayX account, payout credentials on the backend, allowlisted server IPs, a supported source account and beneficiary fund accounts, payout idempotency and verified webhook reconciliation. A reversal of an already paid provider payout will require linked, compensating ledger entries. Genuine verification requires access to the relevant provider validation product and confirmation of its result. Customer payment credentials and payment receipts cannot confirm an owner payout. [RazorpayX Payouts](https://razorpay.com/docs/api/x/payouts) · [RazorpayX Account Validation](https://razorpay.com/docs/x/fund-account-validation/)
+Android release 0.1.4 is the first Owner App build configured for the production EAS Update channel. Install this APK once to become eligible for future over-the-air releases. Publish updates for that channel only when the bundled JavaScript is compatible with the installed Android runtime. The release can record completed bank or UPI transfers through the Admin Panel.
 
 ## Verification
 
@@ -55,6 +53,9 @@ A future automatic flow requires an activated RazorpayX account, payout credenti
 - `apps/admin-panel/src/components/finance/RevenueSettlementPanel.tsx`
 - `apps/admin-panel/src/components/finance/SettlementsView.tsx`
 - `apps/admin-panel/src/hooks/useSettlementRefresh.ts`
+- `apps/owner-app/app.json`
+- `apps/owner-app/eas.json`
+- `apps/owner-app/package.json`
 - `apps/owner-app/app/(app)/_layout.tsx`
 - `apps/owner-app/app/(app)/settlement-account.tsx`
 - `apps/owner-app/src/features/profile/api/settlement-account-api.ts`
@@ -87,6 +88,7 @@ A future automatic flow requires an activated RazorpayX account, payout credenti
 - `backend/src/modules/lodges/settlement-history.ts`
 - `backend/src/modules/notifications/notifications.service.ts`
 - `docs/owner-settlements.md`
+- `package-lock.json`
 - `packages/types/src/index.ts`
 - `packages/types/src/operations.ts`
 - `packages/types/src/owner-finance.ts`

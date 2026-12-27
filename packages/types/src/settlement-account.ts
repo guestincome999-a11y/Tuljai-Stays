@@ -37,7 +37,6 @@ export interface OwnerSettlementContext {
   previouslySettled: string;
   outstanding: string;
   requiresReview: boolean;
-  automaticPayoutAvailable: false;
 }
 
 export interface RecordOwnerSettlement {

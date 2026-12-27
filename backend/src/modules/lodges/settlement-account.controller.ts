@@ -83,7 +83,6 @@ export class SettlementAccountController {
       previouslySettled,
       outstanding,
       requiresReview,
-      automaticPayoutAvailable: false,
     };
   }
 
