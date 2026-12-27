@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 
+import { exampleBank, manualSettlement, settlementServices } from './settlement-test-fixture.mjs';
+
 const require = createRequire(import.meta.url);
 require('ts-node').register({
   project: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
@@ -19,9 +21,6 @@ const { PrismaClient } = require('@prisma/client');
 const {
   BookingAvailabilityService,
 } = require('../src/modules/bookings/booking-availability.service.ts');
-const {
-  LodgeCommissionFinanceService,
-} = require('../src/modules/lodges/commission-finance.service.ts');
 const { FinancialQueryDto } = require('../src/modules/lodges/dto/financial-query.dto.ts');
 const { paise, rupees } = require('../src/modules/lodges/finance-money.ts');
 const { FinanceTrashService } = require('../src/modules/lodges/finance-trash.service.ts');
@@ -73,7 +72,7 @@ test(
       });
       const audit = new AuditLogService(db);
       const access = new LodgeAccessService(db);
-      const finance = new LodgeCommissionFinanceService(audit, access, db);
+      const { accounts, finance } = settlementServices(db, access, audit);
       const notifications = new Proxy({}, { get: () => async () => undefined });
       const rooms = new RoomsService(
         audit,
@@ -85,7 +84,8 @@ test(
         { publishToRole() {}, publishToLodge() {} },
       );
       async function fixture({ amount = '1000.00', rate = 10, method = 'ONLINE' } = {}) {
-        const owner = await db.user.create({ data: {} });
+        const owner = await db.user.create({ data: { roles: ['OWNER'] } });
+        const account = await accounts.updateOwnerAccount(owner.id, { revision: null, bank: exampleBank });
         const admin = await db.user.create({ data: {} });
         const pilgrim = await db.user.create({ data: {} });
         const city = await db.city.create({
@@ -158,6 +158,7 @@ test(
         });
         return {
           owner: { id: owner.id, roles: ['OWNER'] },
+          account,
           admin: { id: admin.id, roles: ['ADMIN'] },
           lodge,
           type,
@@ -180,7 +181,7 @@ test(
           assert.equal(before.bookings[0].payableAmount, '900.00');
           await finance.createRevenueSettlement(
             f.lodge.id,
-            { amount: 400, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            manualSettlement(f.account.revision, { amount: 400 }),
             f.admin.id,
           );
           const partial = await finance.ownerFinance(f.lodge.id, filters, f.owner);
@@ -191,7 +192,7 @@ test(
           assert.equal(partial.days[0].revenue, '500.00');
           await finance.createRevenueSettlement(
             f.lodge.id,
-            { amount: 500, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            manualSettlement(f.account.revision, { amount: 500 }),
             f.admin.id,
           );
           const complete = await finance.ownerFinance(f.lodge.id, filters, f.owner);
@@ -246,12 +247,7 @@ test(
         'duplicate settlement retry, per-booking allocation, pending and deducted totals',
         async () => {
           const f = await fixture();
-          const dto = {
-            amount: 400,
-            paymentMethod: 'BANK_TRANSFER',
-            reference: 'test-transfer',
-            idempotencyKey: randomUUID(),
-          };
+          const dto = manualSettlement(f.account.revision, { amount: 400, reference: 'test-transfer' });
           await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
           await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
           const a = await report(f);
@@ -277,7 +273,7 @@ test(
             () =>
               finance.createRevenueSettlement(
                 f.lodge.id,
-                { ...dto, idempotencyKey: randomUUID(), amount: 501 },
+                manualSettlement(f.account.revision, { amount: 501 }),
                 f.admin.id,
               ),
             /exceeds/,
@@ -322,7 +318,7 @@ test(
           const f = await fixture();
           await finance.createRevenueSettlement(
             f.lodge.id,
-            { amount: 900, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+            manualSettlement(f.account.revision, { amount: 900 }),
             f.admin.id,
           );
           await db.booking.update({ where: { id: f.booking.id }, data: { status: 'CANCELLED' } });
@@ -349,7 +345,7 @@ test(
             () =>
               finance.createRevenueSettlement(
                 f.lodge.id,
-                { amount: 1, paymentMethod: 'BANK_TRANSFER', idempotencyKey: randomUUID() },
+                manualSettlement(f.account.revision),
                 f.admin.id,
               ),
             /review/,
@@ -570,12 +566,7 @@ test(
           assert((await db.booking.findUniqueOrThrow({ where: { id: f.booking.id } })).deletedAt);
           await finance.createRevenueSettlement(
             f.lodge.id,
-            {
-              amount: 100,
-              paymentMethod: 'BANK_TRANSFER',
-              reference: 'synthetic-active-payout',
-              idempotencyKey: randomUUID(),
-            },
+            manualSettlement(f.account.revision, { amount: 100, reference: 'synthetic-active-payout' }),
             f.admin.id,
           );
           assert.equal((await report(f)).summary.payable, '350.00');

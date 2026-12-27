@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -64,6 +65,7 @@ export class LodgeCommissionFinanceController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
   @Get('admin/lodges/:id/commission/report')
+  @Header('Cache-Control', 'no-store')
   public adminReport(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) lodgeId: string,
@@ -74,6 +76,7 @@ export class LodgeCommissionFinanceController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER', 'ADMIN')
   @Get('owner/lodges/:id/commission/report')
+  @Header('Cache-Control', 'no-store')
   public ownerReport(@CurrentUser() user: AuthenticatedUser, @Param('id') lodgeId: string) {
     return this.financeService.getReport(lodgeId, user);
   }
@@ -92,9 +95,10 @@ export class LodgeCommissionFinanceController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
   @Post('admin/lodges/:id/revenue/settlements')
+  @Header('Cache-Control', 'no-store')
   public createRevenueSettlement(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') lodgeId: string,
+    @Param('id', ParseUUIDPipe) lodgeId: string,
     @Body() dto: CreateRevenueSettlementDto,
   ) {
     return this.financeService.createRevenueSettlement(lodgeId, dto, user.id);

@@ -45,7 +45,7 @@ const SHORTCUTS: Array<{
   {
     action: 'Open Settlements',
     buttonClass: 'fin-btn-violet',
-    description: 'See which lodges owe commission and record settlements against their ledger.',
+    description: 'Record transfers to lodge owners and review settlement history and commission balances.',
     href: '/admin/settlements',
     icon: 'bank',
     title: 'Owner Settlements',

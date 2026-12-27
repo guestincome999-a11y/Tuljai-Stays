@@ -1,8 +1,8 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import type { LodgeDetails } from '@tuljai/types';
 import { AppScreen } from '@tuljai/ui';
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Image, Linking, StyleSheet, View } from 'react-native';
 import { Button, Card, List, Text, useTheme } from 'react-native-paper';
 
@@ -14,6 +14,7 @@ import { radius, spacing } from '../../../owner-ui/theme';
 import { getOwnerLodgeDetails } from '../../lodge-management/api/owner-amenities-api';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { listOwnerPhotos } from '../../rooms/api/owner-rooms-api';
+import { getSettlementAccount } from '../api/settlement-account-api';
 
 const appVersion = '0.1.0';
 
@@ -28,6 +29,18 @@ export function ProfileScreen() {
   const [cover, setCover] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const lodgeId = assignedLodges.selectedLodge?.id;
+  const canManageSettlement = auth.user?.roles.includes('OWNER') ?? false;
+  const [missingSettlementAccount, setMissingSettlementAccount] = useState(false);
+  useFocusEffect(useCallback(() => {
+    if (!canManageSettlement) return;
+    let active = true;
+    void getSettlementAccount().then(({ account }) => {
+      if (active) setMissingSettlementAccount(!account);
+    }).catch(() => {
+      if (active) setMissingSettlementAccount(false);
+    });
+    return () => { active = false; };
+  }, [auth.user?.id, canManageSettlement]));
   useEffect(() => {
     let current = true;
     setDetails(null);
@@ -130,26 +143,21 @@ export function ProfileScreen() {
             </View>
           ))}
           <Text style={{ color: ownerColors.muted }} variant="bodySmall">
-            {tr('Contact Tuljai Stays admin to update lodge or account details.')}
+            {tr('Contact Tuljai Stays admin to update lodge information.')}
           </Text>
         </Card.Content>
       </Card>
 
       <Card mode="outlined" style={styles.card}>
-        <List.Item
-          title={tr('Bank Details')}
-          description={tr('Managed securely by Tuljai Stays admin')}
-          left={(props) => <List.Icon {...props} color={ownerColors.primary} icon="bank-outline" />}
-          right={(props) => <List.Icon {...props} icon="chevron-right" />}
-          onPress={() =>
-            Alert.alert(
-              tr('Bank Details'),
-              tr(
-                'Bank details are managed by Tuljai Stays admin. Contact support to request an update.',
-              ),
-            )
-          }
-        />
+        {canManageSettlement ? (
+          <List.Item
+            title={tr('Settlement Account')}
+            description={missingSettlementAccount ? tr('Add a bank account or UPI ID to receive settlements') : tr('Manage bank account and UPI details')}
+            left={(props) => <List.Icon {...props} color={ownerColors.primary} icon="bank-outline" />}
+            right={(props) => <List.Icon {...props} icon="chevron-right" />}
+            onPress={() => router.push('/(app)/settlement-account')}
+          />
+        ) : null}
         <List.Item
           title={tr('Commission & Settlements')}
           description={tr('View commission, ledger and settlements')}

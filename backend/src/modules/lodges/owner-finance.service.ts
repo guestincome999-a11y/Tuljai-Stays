@@ -20,6 +20,7 @@ import {
 import { FinancialQueryDto } from './dto/financial-query.dto';
 import { LodgeAccessService } from './lodge-access.service';
 import type { FinanceQuery } from './owner-finance.controller';
+import { settlementHistoryColumns } from './settlement-history';
 
 export function financeRange(query: { startDate?: string; endDate?: string }) {
   for (const value of [query.startDate, query.endDate]) {
@@ -95,7 +96,8 @@ export class OwnerFinanceService {
     const records = await this.prisma.$queryRaw<
       Omit<RevenueSettlementDetail, 'bookings' | 'totalItems' | 'page'>[]
     >`SELECT id,amount::text,commission_deducted::text AS "commissionDeducted",reference,
-      to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",bank_name AS "bankName",account_last4 AS "accountLast4" FROM active_lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
+      to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",
+      ${settlementHistoryColumns(user)} FROM lodge_revenue_settlement_history WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
     if (!records[0]) throw new BadRequestException('Revenue settlement not found');
     const [bookings, counts] = await Promise.all([
       this.prisma.$queryRaw<
@@ -123,6 +125,7 @@ export class OwnerFinanceService {
       day: query.day === 'export' ? undefined : query.day,
       page: query.page ?? 1, limit: query.limit ?? 30,
       receivableOnly: query.receivableOnly ?? false,
+      settlementPage: query.settlementPage ?? 1,
     });
     const [report, collectible, paymentPage] = await Promise.all([
       summaryOnly

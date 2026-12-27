@@ -42,4 +42,11 @@ export class FinancialQueryDto {
   @Min(1)
   @Max(100)
   limit = 30;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  settlementPage = 1;
 }

@@ -6,8 +6,10 @@ import type {
   LodgeCommissionFinanceReport,
   LodgeCommissionOverviewRow,
   NotificationMetrics,
+  OwnerSettlementContext,
   PaginatedResponse,
   QrScanLogEntry,
+  RecordOwnerSettlement,
 } from '@tuljai/types';
 
 import { apiClient } from './client';
@@ -105,20 +107,24 @@ export async function voidLodgeCommissionTransaction(ledgerId: string): Promise<
 
 export async function createLodgeRevenueSettlement(
   lodgeId: string,
-  payload: {
-    amount: number;
-    idempotencyKey: string;
-    bankName?: string;
-    accountLast4?: string;
-    notes?: string;
-    paymentMethod: string;
-    reference?: string;
-  },
+  payload: RecordOwnerSettlement,
 ): Promise<LodgeCommissionFinanceReport> {
   return apiClient.post<LodgeCommissionFinanceReport>(
     `/admin/lodges/${lodgeId}/revenue/settlements`,
     payload,
   );
+}
+
+export function getOwnerSettlementContext(lodgeId: string) {
+  return apiClient.get<OwnerSettlementContext>(`/admin/lodges/${lodgeId}/settlement-account`);
+}
+
+export function revealOwnerSettlementAccount(lodgeId: string, accountRevision: string) {
+  return apiClient.post<{ accountNumber: string }>(`/admin/lodges/${lodgeId}/settlement-account/reveal`, { accountRevision });
+}
+
+export function remindOwnerAboutSettlementAccount(lodgeId: string) {
+  return apiClient.post<{ notified: boolean }>(`/admin/lodges/${lodgeId}/settlement-account/remind`);
 }
 
 export async function getBiNotificationMetrics(): Promise<NotificationMetrics> {

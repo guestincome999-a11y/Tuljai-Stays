@@ -5,13 +5,15 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { exampleBank, manualSettlement, settlementServices } from './settlement-test-fixture.mjs';
+
 const require=createRequire(import.meta.url);
 require('ts-node').register({project:fileURLToPath(new URL('../tsconfig.json',import.meta.url)),transpileOnly:true});
 const {PrismaPg}=require('@prisma/adapter-pg');
 const {PrismaClient}=require('@prisma/client');
 const {Client}=require('pg');
 
-const {LodgeCommissionFinanceService}=require('../src/modules/lodges/commission-finance.service.ts');
+
 const {CommissionPaymentService}=require('../src/modules/lodges/commission-payment.service.ts');
 const {LodgeAccessService}=require('../src/modules/lodges/lodge-access.service.ts');
 const {OwnerFinanceController}=require('../src/modules/lodges/owner-finance.controller.ts');
@@ -51,7 +53,7 @@ test('PostgreSQL owner revenue, commission, partial payment, receipt and admin r
       const cancelled=await booking(9000,'CANCELLED','FULLY_PAID','2026-11-16T12:00:00Z');
       for(const [b,method]of [[online,'ONLINE'],[offline,'PAY_AT_LODGE'],[cancelled,'ONLINE']])await db.paymentCollection.create({data:{bookingId:b.id,method,provider:method==='ONLINE'?'RAZORPAY':null,amount:b.totalAmount,status:'PAID',paidAt:new Date()}});
       const access=new LodgeAccessService(db);
-      const ledger=new LodgeCommissionFinanceService(new AuditLogService(db),access,db);
+      const { accounts, finance: ledger }=settlementServices(db,access,new AuditLogService(db));
       const finance=new OwnerFinanceService(db,access,ledger);
       const actor={id:owner.id,roles:['OWNER'],isActive:true,phoneNumber:null};
       const captured=new Map();let gatewayWrites=0;
@@ -117,7 +119,8 @@ test('PostgreSQL owner revenue, commission, partial payment, receipt and admin r
         await assert.rejects(sql.query('UPDATE commission_payment_items SET amount_paise=1'),/immutable/);
       });
       await t.test('revenue transfer deducts online commission once and exposes a masked linked receipt',async()=>{
-        const key=randomUUID();const dto={amount:3825,idempotencyKey:key,paymentMethod:'BANK_TRANSFER',reference:'TEST-REVENUE-TRANSFER',notes:'Synthetic transfer',bankName:'Test bank',accountLast4:'1234'};
+        const account = await accounts.updateOwnerAccount(owner.id, { revision: null, bank: exampleBank });
+        const dto=manualSettlement(account.revision, { amount:3825,reference:'TEST-REVENUE-TRANSFER',notes:'Synthetic transfer' });
         await ledger.createRevenueSettlement(lodge.id,dto,owner.id);await ledger.createRevenueSettlement(lodge.id,dto,owner.id);
         const page=await finance.owner(lodge.id,actor,{});assert.equal(Number(page.balance.ownerReceived),3825);assert.equal(Number(page.balance.deducted),975);assert.equal(Number(page.balance.ownerPayable),0);assert.equal(page.settlements.length,1);
         const receipt=await finance.settlement(lodge.id,page.settlements[0].id,actor);assert.equal(receipt.accountLast4,'1234');assert.equal(receipt.bookings.length,1);assert.equal(receipt.bookings[0].bookingId,online.id);assert.equal(Number(receipt.bookings[0].commission),675);

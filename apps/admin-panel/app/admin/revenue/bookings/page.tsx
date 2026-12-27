@@ -35,6 +35,7 @@ export default async function RevenueBookingBreakdown({
           initialStartDate={startDate}
           initialEndDate={endDate}
           initialExpanded
+          watchSettlements
         />
       </div>
     </PermissionGate>

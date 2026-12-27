@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Post,
@@ -32,6 +33,7 @@ export class FinanceQuery {
   @IsOptional() @IsString() @MaxLength(10) day?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(500) limit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100000) settlementPage?: number;
   @IsOptional() @IsString() @MaxLength(100) search?: string;
   @IsOptional()
   @IsIn(['PENDING', 'SUCCESSFUL', 'FAILED', 'CANCELLED', 'REFUNDED', 'RECOVERY_REQUIRED'])
@@ -62,6 +64,7 @@ export class OwnerFinanceController {
   ) {}
 
   @Get('owner/lodges/:id/finance')
+  @Header('Cache-Control', 'no-store')
   @Roles('OWNER', 'ADMIN')
   public owner(
     @Param('id', ParseUUIDPipe) id: string,
@@ -81,6 +84,7 @@ export class OwnerFinanceController {
   }
 
   @Get('owner/lodges/:id/finance/settlements/:settlementId')
+  @Header('Cache-Control', 'no-store')
   @Roles('OWNER', 'ADMIN')
   public settlement(
     @Param('id', ParseUUIDPipe) id: string,
@@ -92,6 +96,7 @@ export class OwnerFinanceController {
   }
 
   @Get('owner/lodges/:id/finance/settlements/:settlementId/export')
+  @Header('Cache-Control', 'no-store')
   @Roles('OWNER', 'ADMIN')
   public async settlementExport(
     @Param('id', ParseUUIDPipe) id: string,
@@ -110,13 +115,15 @@ export class OwnerFinanceController {
       rows.push(...result.bookings.map((b) => [b.bookingCode, b.bookingId, b.commission]));
       page++;
     } while (rows.length < total);
+    const paid = first.status === 'PAID';
+    const destination = first.maskedUpiId ?? (first.accountLast4 ? `${first.bankName ?? 'Bank'} **** ${first.accountLast4}` : 'Unavailable');
     rows.push(
       ['TOTAL COMMISSION DEDUCTED', '', first.commissionDeducted],
-      ['AMOUNT TRANSFERRED', '', first.amount],
+      [paid ? 'AMOUNT TRANSFERRED' : 'SETTLEMENT AMOUNT', '', first.amount],
     );
     return financeExport(
-      'Revenue Settlement Receipt',
-      `Settlement ${first.id} | ${first.settledAt} | Reference ${first.reference ?? 'not recorded'} | Bank ${first.bankName ?? 'not recorded'} **** ${first.accountLast4 ?? ''} | INR`,
+      paid ? 'Revenue Settlement Receipt' : 'Revenue Settlement Record',
+      `Settlement ${first.id} | ${first.settledAt} | ${first.status} | ${first.paymentMethod} | Reference ${first.reference ?? 'unavailable'} | Destination ${destination} | INR`,
       ['Booking', 'Booking ID', 'Commission deducted INR'],
       rows,
       query.format,

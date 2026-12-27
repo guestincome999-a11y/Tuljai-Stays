@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   BadRequestException,
   Injectable,
@@ -34,6 +36,8 @@ import { FinancialQueryDto } from './dto/financial-query.dto';
 import { CreateRevenueSettlementDto } from './dto/revenue-settlement.dto';
 import { paise, rupees } from './finance-money';
 import { LodgeAccessService } from './lodge-access.service';
+import { SettlementAccountService } from './settlement-account.service';
+import { settlementHistoryColumns } from './settlement-history';
 
 @Injectable()
 export class LodgeCommissionFinanceService {
@@ -106,16 +110,16 @@ export class LodgeCommissionFinanceService {
     private readonly auditLogService: AuditLogService,
     private readonly lodgeAccessService: LodgeAccessService,
     private readonly prisma: PrismaService,
-    @Optional() private readonly realtimeEventsService?: RealtimeEventsService,
+    @Optional() private readonly realtimeEventsService: RealtimeEventsService,
+    private readonly settlementAccounts: SettlementAccountService,
   ) {}
 
   private publishFinancialChange(lodgeId: string) {
     try {
-      this.realtimeEventsService?.publishToLodge(lodgeId, 'dashboard:update', {
-        lodgeId,
-        financialUpdated: true,
-        updatedAt: new Date().toISOString(),
-      });
+      const event = { lodgeId, financialUpdated: true, updatedAt: new Date().toISOString() };
+      this.realtimeEventsService?.publishToLodge(lodgeId, 'dashboard:update', event);
+      this.realtimeEventsService?.publishToRole('ADMIN', 'dashboard:update', event);
+      this.realtimeEventsService?.publishToRole('SUPER_ADMIN', 'dashboard:update', event);
     } catch {
       this.logger.warn(
         'Financial update notification failed; committed ledger state is available on refresh.',
@@ -142,8 +146,9 @@ export class LodgeCommissionFinanceService {
         const [settlement] = await tx.$queryRaw<
           Omit<RevenueSettlementDetail, 'bookings' | 'totalItems' | 'page'>[]
         >`
-        SELECT id,amount::text,commission_deducted::text AS "commissionDeducted",reference,settled_at::text AS "settledAt",payment_method AS "paymentMethod",bank_name AS "bankName",account_last4 AS "accountLast4"
-        FROM active_lodge_revenue_settlements WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
+        SELECT id,amount::text,commission_deducted::text AS "commissionDeducted",reference,
+          settled_at AS "settledAt",payment_method AS "paymentMethod",${settlementHistoryColumns(user)}
+        FROM lodge_revenue_settlement_history WHERE id=${id}::uuid AND lodge_id=${lodgeId}::uuid`;
         if (!settlement) throw new NotFoundException('Revenue settlement not found.');
         const bookings = await tx.$queryRaw<RevenueSettlementDetail['bookings']>`
         SELECT b.id AS "bookingId",b.booking_code AS "bookingCode",
@@ -156,7 +161,6 @@ export class LodgeCommissionFinanceService {
         >`SELECT COUNT(*)::int AS total FROM lodge_revenue_settlement_allocations WHERE settlement_id=${id}::uuid`;
         return {
           ...settlement,
-          accountLast4: null,
           bookings,
           totalItems: count!.total,
           page: query.page,
@@ -535,12 +539,15 @@ export class LodgeCommissionFinanceService {
       where: { id: lodgeId, deletedAt: null },
       select: { name: true },
     });
+    const settlementPageSize = 30;
     const settlements = await this.prisma.$queryRaw<OwnerFinancePage['settlements']>`
-      SELECT id,amount::text,reference,to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",payment_method AS "paymentMethod",commission_deducted::text AS "commissionDeducted"
-      FROM active_lodge_revenue_settlements WHERE lodge_id=${lodgeId}::uuid
+      SELECT id,amount::text,reference,to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",
+        payment_method AS "paymentMethod",commission_deducted::text AS "commissionDeducted",${settlementHistoryColumns(user)}
+      FROM lodge_revenue_settlement_history WHERE lodge_id=${lodgeId}::uuid
         AND (${query.startDate ?? null}::date IS NULL OR settled_at>=(${query.startDate ?? null}::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
         AND (${query.endDate ?? null}::date IS NULL OR settled_at<(( ${query.endDate ?? null}::date+1)::timestamp AT TIME ZONE 'Asia/Kolkata'))
-      ORDER BY settled_at DESC,id DESC LIMIT 100`;
+      ORDER BY settled_at DESC,created_at DESC,id DESC LIMIT ${settlementPageSize + 1}
+      OFFSET ${((query.settlementPage ?? 1) - 1) * settlementPageSize}`;
     const from = query.day ?? query.startDate;
     const to = query.day ?? query.endDate;
     const dayWhere = Prisma.sql`WHERE f.lodge_id=${lodgeId}::uuid
@@ -622,7 +629,8 @@ export class LodgeCommissionFinanceService {
       },
       payments: [],
       paymentTotalItems: 0,
-      settlements,
+      settlements: settlements.slice(0, settlementPageSize),
+      settlementHasMore: settlements.length > settlementPageSize,
     };
   }
 
@@ -712,12 +720,13 @@ export class LodgeCommissionFinanceService {
         `),
           this.getCommissionSummary(lodgeId, tx),
           this.getRevenueSummary(lodgeId, tx),
-          tx.$queryRaw<LodgeCommissionSettlement[]>(Prisma.sql`
-          SELECT id, amount::text, payment_method AS "paymentMethod", reference, notes,
-            settled_by_user_id AS "settledByUserId", settled_at::text AS "settledAt",
-            created_at::text AS "createdAt"
-          FROM active_lodge_revenue_settlements WHERE lodge_id = ${lodgeId}::uuid
-          ORDER BY settled_at DESC, id DESC
+          tx.$queryRaw<NonNullable<LodgeCommissionFinanceReport['revenueSettlements']>>(Prisma.sql`
+          SELECT id, amount::text, payment_method AS "paymentMethod", reference,
+            settled_by_user_id AS "settledByUserId",
+            to_char(settled_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "settledAt",
+            created_at::text AS "createdAt", ${settlementHistoryColumns(user)}
+          FROM lodge_revenue_settlement_history WHERE lodge_id = ${lodgeId}::uuid
+          ORDER BY settled_at DESC, created_at DESC, id DESC
         `),
           this.reconciliation(tx, lodgeId),
         ]);
@@ -835,6 +844,13 @@ export class LodgeCommissionFinanceService {
     };
   }
 
+  public async revenueSettlementPosition(lodgeId: string) {
+    return this.prisma.$transaction(async (tx) => ({
+      revenue: await this.getRevenueSummary(lodgeId, tx),
+      requiresReview: (await this.reconciliation(tx, lodgeId)).length > 0,
+    }), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
   public async createRevenueSettlement(
     lodgeId: string,
     dto: CreateRevenueSettlementDto,
@@ -844,17 +860,33 @@ export class LodgeCommissionFinanceService {
     if (
       !Number.isFinite(dto.amount) ||
       dto.amount <= 0 ||
+      dto.amount > 9_999_999_999.99 ||
       !new Prisma.Decimal(dto.amount).mul(100).isInteger()
     )
       throw new BadRequestException(
         'Enter a positive settlement amount with at most two decimals.',
       );
-    if (!dto.paymentMethod.trim()) throw new BadRequestException('Payment method is required.');
+    if (dto.transferConfirmed !== true || !['BANK_TRANSFER', 'UPI'].includes(dto.paymentMethod)) {
+      throw new BadRequestException('Confirm a completed bank or UPI transfer before recording it.');
+    }
     const amountPaise = paise(dto.amount);
-    if (!dto.idempotencyKey)
-      throw new BadRequestException('A settlement request UUID is required.');
+    const reference = dto.reference?.trim();
+    if (!reference || !/^[a-z0-9][a-z0-9._/-]{2,79}$/i.test(reference)) {
+      throw new BadRequestException('Enter a valid transaction reference or UTR (3 to 80 characters).');
+    }
+    const notes = dto.notes?.trim() || null;
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const settlementDate = dto.settlementDate;
+    const utc = new Date(`${settlementDate}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(settlementDate) || !Number.isFinite(utc.getTime()) ||
+        utc.toISOString().slice(0, 10) !== settlementDate || settlementDate > today) {
+      throw new BadRequestException('Enter a valid settlement date no later than today (India time).');
+    }
+    if (!dto.idempotencyKey || !dto.accountRevision)
+      throw new BadRequestException('A settlement request and registered account revision are required.');
 
-    await this.prisma.$transaction(async (tx) => {
+    const notice = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`settlement-request:${dto.idempotencyKey}`}::text,0))::text`;
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`lodge-finance:${lodgeId}`}::text,0))::text`;
       // Booking-before-ledger order also serializes against cancellation and commission receipts.
       await tx.$queryRaw`SELECT id FROM bookings WHERE lodge_id = ${lodgeId}::uuid ORDER BY id FOR UPDATE`;
@@ -865,28 +897,37 @@ export class LodgeCommissionFinanceService {
           paymentMethod: string;
           reference: string | null;
           notes: string | null;
-          bankName: string | null;
-          accountLast4: string | null;
+          accountRevision: string | null;
+          settlementDate: string;
         }>
-      >`SELECT lodge_id AS "lodgeId", amount::text, payment_method AS "paymentMethod", reference, notes, bank_name AS "bankName", account_last4 AS "accountLast4"
+      >`SELECT lodge_id AS "lodgeId", amount::text, payment_method AS "paymentMethod", reference, notes,
+          account_revision AS "accountRevision",
+          (settled_at AT TIME ZONE 'Asia/Kolkata')::date::text AS "settlementDate"
         FROM lodge_revenue_settlements WHERE idempotency_key = ${dto.idempotencyKey}::uuid`;
       if (previous[0]) {
         const saved = previous[0];
         if (
           saved.lodgeId !== lodgeId ||
           paise(saved.amount) !== amountPaise ||
-          saved.paymentMethod !== dto.paymentMethod.trim() ||
-          saved.reference !== (dto.reference ?? null) ||
-          saved.notes !== (dto.notes ?? null) ||
-          saved.bankName !== (dto.bankName ?? null) ||
-          saved.accountLast4 !== (dto.accountLast4 ?? null)
+          saved.paymentMethod !== dto.paymentMethod ||
+          saved.reference?.toUpperCase() !== reference.toUpperCase() ||
+          saved.notes !== notes ||
+          saved.accountRevision !== dto.accountRevision ||
+          saved.settlementDate !== settlementDate
         )
           throw new BadRequestException(
             'This settlement request was already used with different details.',
           );
-        return;
+        return null;
       }
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`settlement-reference:${reference.toUpperCase()}`}::text,0))::text`;
+      const duplicates = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM lodge_revenue_settlements WHERE upper(btrim(reference))=${reference.toUpperCase()} LIMIT 1`;
+      if (duplicates.length)
+        throw new BadRequestException('This transaction reference or UTR has already been recorded.');
 
+      const id = randomUUID();
+      const destination = await this.settlementAccounts.snapshot(tx, lodgeId, id, dto.accountRevision, dto.paymentMethod);
       const summary = await this.getRevenueSummary(lodgeId, tx);
       const issues = await this.reconciliation(tx, lodgeId);
       if (issues.length)
@@ -914,7 +955,7 @@ export class LodgeCommissionFinanceService {
       if (deductedPaise > 0n) {
         const entries = await tx.$queryRaw<Array<{ id: string }>>`
           INSERT INTO lodge_commission_settlements (lodge_id, amount, payment_method, reference, notes, settled_by_user_id)
-          VALUES (${lodgeId}::uuid, ${deducted}, 'REVENUE_OFFSET', ${dto.reference ?? null},
+          VALUES (${lodgeId}::uuid, ${deducted}, 'REVENUE_OFFSET', ${reference},
             'Commission deducted from online revenue payment to lodge', ${actorUserId}::uuid) RETURNING id`;
         commissionSettlementId = entries[0]!.id;
         for (const row of commission) {
@@ -925,12 +966,15 @@ export class LodgeCommissionFinanceService {
             updated_at = CURRENT_TIMESTAMP WHERE id = ${row.id}::uuid`;
         }
       }
-      const entries = await tx.$queryRaw<Array<{ id: string }>>`
-        INSERT INTO lodge_revenue_settlements (lodge_id, amount, commission_deducted, commission_settlement_id,
-          idempotency_key, payment_method, reference, notes, settled_by_user_id, bank_name, account_last4)
-        VALUES (${lodgeId}::uuid, ${dto.amount}, ${deducted}, ${commissionSettlementId}::uuid,
-          ${dto.idempotencyKey}::uuid, ${dto.paymentMethod.trim()}, ${dto.reference ?? null}, ${dto.notes ?? null}, ${actorUserId}::uuid, ${dto.bankName ?? null}, ${dto.accountLast4 ?? null})
-        RETURNING id`;
+      await tx.$executeRaw`
+        INSERT INTO lodge_revenue_settlements (id, lodge_id, amount, commission_deducted, commission_settlement_id,
+          idempotency_key, payment_method, reference, notes, settled_by_user_id, settled_at, status,
+          bank_name, account_last4, destination_owner_id, account_revision, destination_snapshot, masked_upi_id)
+        VALUES (${id}::uuid, ${lodgeId}::uuid, ${dto.amount}, ${deducted}, ${commissionSettlementId}::uuid,
+          ${dto.idempotencyKey}::uuid, ${dto.paymentMethod}, ${reference}, ${notes}, ${actorUserId}::uuid,
+          (${settlementDate}::date::timestamp AT TIME ZONE 'Asia/Kolkata'), 'PAID',
+          ${destination.bankName}, ${destination.accountLast4}, ${destination.ownerId}::uuid,
+          ${dto.accountRevision}::uuid, ${destination.encrypted}, ${destination.maskedUpiId})`;
       const balances = await tx.$queryRaw<{ bookingId: string; payable: bigint }[]>`
         SELECT booking_id AS "bookingId",payable_paise AS payable FROM lodge_booking_financials
         WHERE lodge_id=${lodgeId}::uuid AND payable_paise>0 ORDER BY created_at,booking_id`;
@@ -940,7 +984,7 @@ export class LodgeCommissionFinanceService {
         const allocation =
           remaining < BigInt(booking.payable) ? remaining : BigInt(booking.payable);
         await tx.$executeRaw`INSERT INTO lodge_revenue_settlement_allocations(settlement_id,booking_id,amount_paise)
-          VALUES(${entries[0]!.id}::uuid,${booking.bookingId}::uuid,${allocation})`;
+          VALUES(${id}::uuid,${booking.bookingId}::uuid,${allocation})`;
         remaining -= allocation;
       }
       if (remaining !== 0n)
@@ -951,19 +995,29 @@ export class LodgeCommissionFinanceService {
         data: {
           action: 'LODGE_REVENUE_SETTLEMENT_CREATED',
           actorUserId,
-          entityId: entries[0]!.id,
+          entityId: id,
           entityType: 'lodge_revenue_settlement',
           metadata: {
             lodgeId,
             amount: dto.amount,
             commissionDeducted: deducted,
             paymentMethod: dto.paymentMethod,
-            reference: dto.reference ?? null,
+            accountRevision: dto.accountRevision,
           },
         },
       });
-    });
+      const paid = this.settlementAccounts.paidNotification(destination.ownerId, lodgeId, id, dto.amount);
+      await this.settlementAccounts.enqueuePaid(tx, paid);
+      return paid;
+    }, { timeout: 30_000 });
     this.publishFinancialChange(lodgeId);
+    if (notice) {
+      try {
+        await this.settlementAccounts.deliverPaid(notice);
+      } catch {
+        this.logger.warn('The settlement notification is available in the owner inbox.');
+      }
+    }
     return this.getReport(lodgeId);
   }
 

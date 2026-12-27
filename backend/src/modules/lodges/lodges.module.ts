@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { BookingAvailabilityModule } from '../bookings/booking-availability.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentProvidersModule } from '../payments/providers/providers.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 
@@ -17,20 +18,24 @@ import { LodgesController } from './lodges.controller';
 import { LodgesService } from './lodges.service';
 import { OwnerFinanceController } from './owner-finance.controller';
 import { OwnerFinanceService } from './owner-finance.service';
+import { SettlementAccountController } from './settlement-account.controller';
+import { SettlementAccountService } from './settlement-account.service';
 
 @Module({
-  imports: [BookingAvailabilityModule, RealtimeModule, PaymentProvidersModule],
+  imports: [BookingAvailabilityModule, NotificationsModule, RealtimeModule, PaymentProvidersModule],
   controllers: [
     FinanceTrashController,
     LodgesController,
     LodgeCommissionController,
     LodgeCommissionFinanceController,
     OwnerFinanceController,
+    SettlementAccountController,
   ],
   providers: [
     FinanceTrashService,
     CommissionPaymentService,
     OwnerFinanceService,
+    SettlementAccountService,
     LodgesService,
     LodgeAccessService,
     LodgeCommissionService,

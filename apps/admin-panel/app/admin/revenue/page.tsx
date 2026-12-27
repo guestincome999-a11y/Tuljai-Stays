@@ -29,6 +29,7 @@ import { LodgeRevenueLedger } from '../../../src/components/finance/LodgeRevenue
 import { PaymentMonitoringPanel } from '../../../src/components/finance/PaymentMonitoringPanel';
 import { RevenueSettlementPanel } from '../../../src/components/finance/RevenueSettlementPanel';
 import { PermissionGate } from '../../../src/components/PermissionGate';
+import { useSettlementRefresh } from '../../../src/hooks/useSettlementRefresh';
 
 export default function AdminRevenuePage() {
   const [ledger, setLedger] = useState<LodgeFinancialPage | null>(null);
@@ -90,6 +91,21 @@ export default function AdminRevenuePage() {
       if (revision === reportRevision.current) setReportLoading(false);
     }
   };
+
+  const refreshFinance = useCallback(() => {
+    void load();
+    if (!selectedLodgeId) return;
+    const revision = ++reportRevision.current;
+    void getLodgeCommissionFinanceReport(selectedLodgeId).then((report) => {
+      if (revision === reportRevision.current) {
+        setSelectedReport(report);
+        setReportLoading(false);
+      }
+    }).catch(() => {
+      if (revision === reportRevision.current) setReportLoading(false);
+    });
+  }, [load, selectedLodgeId]);
+  useSettlementRefresh(refreshFinance);
 
   const submitSettlement = async (values: SettlementFormValues): Promise<boolean> => {
     if (!selectedLodgeId) return false;

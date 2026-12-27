@@ -1,21 +1,28 @@
 'use client';
 
-import type { AdminSettlementHistoryPage, LodgeCommissionOverviewRow } from '@tuljai/types';
+import type { AdminSettlementHistoryPage, LodgeCommissionFinanceReport, LodgeCommissionOverviewRow } from '@tuljai/types';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
-import { listLodgeCommissionOverview } from '../../api/admin-bi-api';
+import { getLodgeCommissionFinanceReport, listLodgeCommissionOverview } from '../../api/admin-bi-api';
 import { listSettlementHistory } from '../../api/finance-admin-api';
+import { useSettlementRefresh } from '../../hooks/useSettlementRefresh';
 import { formatDate, formatInr } from '../dashboard/format';
 
 import { FinanceStyles } from './FinanceStyles';
 import { FinBanners, FinHeader, FinKpi, FinPanel, FinPill, formatLabel } from './FinanceUi';
+import { RevenueSettlementPanel } from './RevenueSettlementPanel';
 
 export function SettlementsView() {
   const [lodges, setLodges] = useState<LodgeCommissionOverviewRow[] | null>(null);
   const [history, setHistory] = useState<AdminSettlementHistoryPage | null>(null);
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [selectedLodge, setSelectedLodge] = useState('');
+  const [report, setReport] = useState<LodgeCommissionFinanceReport | null>(null);
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision((current) => current + 1), []);
+  useSettlementRefresh(refresh);
 
   useEffect(() => {
     let active = true;
@@ -29,7 +36,7 @@ export function SettlementsView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [revision]);
 
   useEffect(() => {
     let active = true;
@@ -43,7 +50,18 @@ export function SettlementsView() {
     return () => {
       active = false;
     };
-  }, [page]);
+  }, [page, revision]);
+
+  useEffect(() => {
+    if (!selectedLodge) return;
+    let active = true;
+    void getLodgeCommissionFinanceReport(selectedLodge).then((next) => {
+      if (active) setReport(next);
+    }).catch(() => {
+      if (active) setError('Could not load the selected lodge’s owner settlements.');
+    });
+    return () => { active = false; };
+  }, [selectedLodge, revision]);
 
   const receivable = (lodges ?? []).reduce((sum, row) => sum + Number(row.receivable), 0);
   const settled = (lodges ?? []).reduce((sum, row) => sum + Number(row.settled), 0);
@@ -62,11 +80,26 @@ export function SettlementsView() {
             Fees &amp; commission
           </Link>
         }
-        description="Booking payment → platform commission → settlement. Balances are commission that lodges owe the platform, from the commission ledger. Record a settlement from a lodge's ledger. There is no automatic settlement schedule."
+        description="Record transfers to lodge owners and review commission balances and payment history."
         eyebrow="Finance"
         title="Owner settlements"
       />
       <FinBanners error={error} />
+      <FinPanel title="Payments to lodge owners">
+        <label className="fin-field">Lodge
+          <select value={selectedLodge} disabled={!lodges} onChange={(event) => {
+            setError(null);
+            setReport(null);
+            setSelectedLodge(event.target.value);
+          }}>
+            <option value="">Select a lodge</option>
+            {(lodges ?? []).map((lodge) => <option key={lodge.lodgeId} value={lodge.lodgeId}>{lodge.lodgeName}</option>)}
+          </select>
+        </label>
+      </FinPanel>
+      {selectedLodge && report?.lodgeId === selectedLodge ? (
+        <RevenueSettlementPanel key={selectedLodge} report={report} onUpdate={(next) => { setReport(next); refresh(); }} />
+      ) : null}
 
       <section aria-label="Settlement totals" className="fin-kpis">
         <FinKpi
@@ -101,7 +134,7 @@ export function SettlementsView() {
 
       <FinPanel
         sub={lodges ? `${owing.length} with a balance to settle` : undefined}
-        title="Lodges awaiting settlement"
+        title="Lodges with outstanding commission"
       >
         {!lodges ? (
           <div aria-label="Loading" className="fin-skeleton" />
@@ -148,7 +181,7 @@ export function SettlementsView() {
 
       <FinPanel
         sub={history ? `${formatInr(Number(history.settledTotal))} settled in total` : undefined}
-        title="Settlement history"
+        title="Commission settlement history"
       >
         {!history ? (
           <div aria-label="Loading" className="fin-skeleton" />

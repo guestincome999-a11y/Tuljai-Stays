@@ -76,6 +76,7 @@ export default function AppLayout() {
         <Tabs.Screen name="notifications" options={{ href: null, title: tr('Notifications') }} />
         <Tabs.Screen name="announcements" options={{ href: null, title: tr('Announcements') }} />
         <Tabs.Screen name="reports" options={{ href: null, title: tr('Reports') }} />
+        <Tabs.Screen name="settlement-account" options={{ href: null, title: 'Settlement Account' }} />
         <Tabs.Screen name="reviews" options={{ href: null, title: tr('Guest Reviews') }} />
         <Tabs.Screen name="settings" options={{ href: null, title: tr('Settings') }} />
       </Tabs>

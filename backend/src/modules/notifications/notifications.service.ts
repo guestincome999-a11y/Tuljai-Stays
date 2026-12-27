@@ -43,12 +43,22 @@ export class NotificationsService {
     private readonly realtimeEventsService: RealtimeEventsService,
   ) {}
 
-  public async create(input: CreateNotificationInput): Promise<SharedNotification> {
-    if (input.dedupeKey) {
-      const inserted = await this.prisma.notification.createMany({
+  public async queueInApp(
+    tx: Prisma.TransactionClient,
+    input: CreateNotificationInput & { dedupeKey: string },
+  ): Promise<void> {
+    await this.storeDeduped(tx, { ...input, channel: 'IN_APP' }, input.dedupeKey);
+  }
+
+  private storeDeduped(
+    db: Pick<Prisma.TransactionClient, 'notification'>,
+    input: CreateNotificationInput,
+    dedupeKey: string,
+  ) {
+    return db.notification.createMany({
         skipDuplicates: true,
         data: {
-          dedupeKey: input.dedupeKey,
+          dedupeKey,
           body: input.body,
           bookingId: input.bookingId,
           channel: input.channel ?? 'IN_APP',
@@ -61,6 +71,11 @@ export class NotificationsService {
           type: input.type,
         },
       });
+  }
+
+  public async create(input: CreateNotificationInput): Promise<SharedNotification> {
+    if (input.dedupeKey) {
+      const inserted = await this.storeDeduped(this.prisma, input, input.dedupeKey);
       const notification = await this.prisma.notification.findUniqueOrThrow({
         where: { dedupeKey: input.dedupeKey },
       });

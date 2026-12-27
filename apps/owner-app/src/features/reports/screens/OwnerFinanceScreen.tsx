@@ -5,6 +5,8 @@ import type {
   FinanceBooking,
   OwnerFinancePage,
   RevenueSettlementDetail,
+  RevenueSettlementDestination,
+  SettlementStatus,
 } from '@tuljai/types';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -63,6 +65,13 @@ const date = (v: string) =>
     timeZone: 'Asia/Kolkata',
   });
 const datetime = (v: string) => new Date(v).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+const settlementStatus: Record<SettlementStatus, string> = {
+  PENDING: 'Pending', PROCESSING: 'Processing', PAID: 'Paid', FAILED: 'Failed', REVERSED: 'Reversed',
+};
+const settlementMethod = (method: string) => method === 'UPI' ? 'UPI'
+  : method.toLowerCase().replace(/_/g, ' ').replace(/^./, (letter) => letter.toUpperCase());
+const settlementDestination = (record: RevenueSettlementDestination) =>
+  record.maskedUpiId ?? (record.accountLast4 ? `${record.bankName ?? 'Bank'} •••• ${record.accountLast4}` : null);
 
 export function OwnerFinanceScreen({
   mode,
@@ -81,6 +90,7 @@ export function OwnerFinanceScreen({
   const [day, setDay] = useState<string>();
   const [receivableView, setReceivableView] = useState(false);
   const [page, setPage] = useState(1);
+  const [settlementPage, setSettlementPage] = useState(1);
   const [data, setData] = useState<OwnerFinancePage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -113,6 +123,7 @@ export function OwnerFinanceScreen({
         ...range,
         day,
         page,
+        settlementPage,
         receivableOnly: mode === 'revenue',
       });
       if (revision.current === rev) {
@@ -127,7 +138,8 @@ export function OwnerFinanceScreen({
     } finally {
       if (revision.current === rev) setLoading(false);
     }
-  }, [lodgeId, isOffline, range, day, page, mode]);
+  }, [lodgeId, isOffline, range, day, page, settlementPage, mode]);
+  useEffect(() => setSettlementPage(1), [lodgeId, range]);
   useEffect(() => {
     setData(null);
     void load();
@@ -551,37 +563,31 @@ export function OwnerFinanceScreen({
               </>
             ) : settlement ? (
               <>
-                <View style={[s.card, s.success]}>
-                  <Icon source="check-circle" color={c.success} size={42} />
-                  <Text variant="titleLarge">Settlement Completed</Text>
-                  <Text style={s.receiptHero}>{receivedAmount(settlement.amount)}</Text>
-                  <Text>Revenue transferred to your lodge.</Text>
+                <View style={[s.card, settlement.status === 'PAID' && s.success]}>
+                  {settlement.status === 'PAID' ? <Icon source="check-circle" color={c.success} size={42} /> : null}
+                  <Text variant="titleLarge">{settlementStatus[settlement.status]}</Text>
+                  <Text style={s.receiptHero}>{money(settlement.amount)}</Text>
                 </View>
                 <Text variant="titleMedium">Settlement Details</Text>
                 <View style={s.card}>
                   <Label
-                    label="Settlement date & time (IST)"
-                    value={datetime(settlement.settledAt)}
+                    label="Settlement date (IST)"
+                    value={date(settlement.settledAt)}
                   />
                   <Label
-                    label="Payment Reference ID"
+                    label="Transaction reference / UTR"
                     value={settlement.reference ?? 'Not recorded'}
                   />
                   <Label
-                    label="Amount transferred"
-                    value={receivedAmount(settlement.amount)}
-                    received
+                    label="Settlement amount"
+                    value={money(settlement.amount)}
+                    received={settlement.status === 'PAID'}
                   />
                   <Label label="Commission deducted" value={money(settlement.commissionDeducted)} />
-                  <Label label="Payment method" value={settlement.paymentMethod} />
-                  <Label
-                    label="Bank account (masked)"
-                    value={
-                      settlement.accountLast4
-                        ? `${settlement.bankName ?? 'Bank'} **** ${settlement.accountLast4}`
-                        : 'Not recorded in this settlement'
-                    }
-                  />
+                  <Label label="Payment method" value={settlementMethod(settlement.paymentMethod)} />
+                  <Label label="Destination (masked)" value={settlementDestination(settlement) ?? 'Unavailable'} />
+                  {settlement.providerPayoutId ? <Label label="Payout ID" value={settlement.providerPayoutId} /> : null}
+                  {settlement.notes ? <Label label="Admin remarks" value={settlement.notes} /> : null}
                 </View>
                 <Text variant="titleMedium">
                   Related commission bookings · {settlement.totalItems}
@@ -971,9 +977,10 @@ export function OwnerFinanceScreen({
                     ) : null}
                   </>
                 ) : null}
-                {!day && !receivableView && data?.settlements.length ? (
+                {!day && !receivableView && data ? (
                   <>
-                    <Text variant="titleMedium">Revenue received</Text>
+                    <Text variant="titleMedium">Settlement History</Text>
+                    {!data.settlements.length ? <Text style={s.muted}>No settlements recorded for this period.</Text> : null}
                     {data.settlements.map((p) => (
                       <Pressable
                         accessibilityRole="button"
@@ -987,12 +994,22 @@ export function OwnerFinanceScreen({
                       >
                         <View style={s.flex}>
                           <Text>{date(p.settledAt)}</Text>
-                          <Text style={s.muted}>Settlement Completed</Text>
+                          <Text style={s.muted}>{settlementMethod(p.paymentMethod)} · {settlementStatus[p.status]}</Text>
+                          {settlementDestination(p) ? <Text style={s.muted}>{settlementDestination(p)}</Text> : null}
+                          {p.reference ? <Text style={s.muted}>{p.reference}</Text> : null}
+                          {p.providerPayoutId ? <Text style={s.muted}>{p.providerPayoutId}</Text> : null}
                         </View>
-                        <Text style={s.receivedLarge}>{receivedAmount(p.amount)}</Text>
+                        <Text style={p.status === 'PAID' ? s.receivedLarge : undefined}>{money(p.amount)}</Text>
                         <Icon source="chevron-right" color={c.primary} size={20} />
                       </Pressable>
                     ))}
+                    {settlementPage > 1 || data.settlementHasMore ? (
+                      <View style={s.row}>
+                        <Button disabled={settlementPage <= 1 || loading} onPress={() => setSettlementPage((current) => current - 1)}>Previous</Button>
+                        <Text>Page {settlementPage}</Text>
+                        <Button disabled={!data.settlementHasMore || loading} onPress={() => setSettlementPage((current) => current + 1)}>Next</Button>
+                      </View>
+                    ) : null}
                   </>
                 ) : null}
                 <Text variant="titleMedium" style={s.space}>

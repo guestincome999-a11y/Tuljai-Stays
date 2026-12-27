@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
+import { exampleBank, manualSettlement, settlementServices } from './settlement-test-fixture.mjs';
+
 const structuredClone = (value) => JSON.parse(JSON.stringify(value));
 
 const require = createRequire(import.meta.url);
@@ -172,6 +174,17 @@ test(
             primaryPhone: '+919999999999',
           },
         });
+        let account;
+        if (commission) {
+          const payee = await db.user.create({ data: { roles: ['OWNER'] } });
+          await db.lodgeOwner.create({ data: {
+            lodgeId: lodge.id, userId: payee.id, ownerName: 'Refund fixture owner',
+            ownerPhone: '+919999999999', isPrimary: true,
+          } });
+          account = await settlementServices(db, {}).accounts.updateOwnerAccount(payee.id, {
+            revision: null, bank: exampleBank, upiId: 'refund-owner@upi',
+          });
+        }
         if (commission)
           await sql.query(
             `INSERT INTO lodge_commission_settings(lodge_id,commission_enabled,commission_rate_percent,effective_from)
@@ -328,6 +341,7 @@ test(
           room,
           user,
           adminActor,
+          account,
           actor,
           provider,
           refunds,
@@ -858,21 +872,17 @@ test(
         async () => {
           const f = await fixture({ commission: true });
           const access = { isAdmin: () => true, assertLodgeExists: async () => undefined };
-          const finance = new LodgeCommissionFinanceService({ create: async () => {} }, access, db);
+          const { finance } = settlementServices(db, access, { create: async () => {} });
           const before = await finance.getReport(f.booking.lodgeId);
           assert.equal(Number(before.revenue.onlinePayments), 1000.55);
           assert.equal(Number(before.revenue.commissionToDeduct), 200.11);
           assert.equal(Number(before.revenue.balancePayable), 800.44);
-          const request = {
-            amount: 300,
-            paymentMethod: 'BANK_TRANSFER',
-            reference: 'payout-1',
-            notes: 'Partial payout',
-            idempotencyKey: randomUUID(),
-          };
+          const request = manualSettlement(f.account.revision, {
+            amount: 300, reference: 'payout-1', notes: 'Partial payout',
+          });
           await Promise.all([
             finance.createRevenueSettlement(f.booking.lodgeId, request, f.adminActor.id),
-            new LodgeCommissionFinanceService({}, access, db2).createRevenueSettlement(
+            settlementServices(db2, access).finance.createRevenueSettlement(
               f.booking.lodgeId,
               request,
               f.adminActor.id,
@@ -898,14 +908,14 @@ test(
           await assert.rejects(
             finance.createRevenueSettlement(
               f.booking.lodgeId,
-              { ...request, amount: 500.45, idempotencyKey: randomUUID() },
+              manualSettlement(f.account.revision, { amount: 500.45 }),
               f.adminActor.id,
             ),
             /exceeds/,
           );
           const final = await finance.createRevenueSettlement(
             f.booking.lodgeId,
-            { ...request, amount: 500.44, idempotencyKey: randomUUID() },
+            manualSettlement(f.account.revision, { amount: 500.44 }),
             f.adminActor.id,
           );
           assert.equal(Number(final.revenue.balancePayable), 0);
@@ -931,9 +941,9 @@ test(
           const access = { isAdmin: () => true, assertLodgeExists: async () => undefined };
           const results = await Promise.allSettled(
             [db, db2].map((client) =>
-              new LodgeCommissionFinanceService({}, access, client).createRevenueSettlement(
+              settlementServices(client, access).finance.createRevenueSettlement(
                 f.booking.lodgeId,
-                { amount: 500, paymentMethod: 'UPI', idempotencyKey: randomUUID() },
+                manualSettlement(f.account.revision, { amount: 500, paymentMethod: 'UPI' }),
                 f.adminActor.id,
               ),
             ),
@@ -953,18 +963,14 @@ test(
           ]) {
             const f = await fixture({ ...options, commission: true });
             if (Object.keys(options).length === 0) await f.cancel();
-            const finance = new LodgeCommissionFinanceService(
-              {},
-              { assertLodgeExists: async () => undefined },
-              db,
-            );
+            const { finance } = settlementServices(db, { assertLodgeExists: async () => undefined });
             const report = await finance.getReport(f.booking.lodgeId);
             assert.equal(Number(report.revenue.balancePayable), 0);
             assert.equal(Number(report.revenue.onlinePayments), 0);
             await assert.rejects(
               finance.createRevenueSettlement(
                 f.booking.lodgeId,
-                { amount: 0.01, paymentMethod: 'UPI', idempotencyKey: randomUUID() },
+                manualSettlement(f.account.revision, { amount: 0.01, paymentMethod: 'UPI' }),
                 f.adminActor.id,
               ),
               report.reconciliation.status === 'REVIEW_REQUIRED' ? /reconciliation.*review/i : /exceeds/,
@@ -1008,11 +1014,7 @@ test(
         'previously paid commission is not withheld again and payout validation rolls back all accounting',
         async () => {
           const f = await fixture({ commission: true });
-          const finance = new LodgeCommissionFinanceService(
-            { create: async () => {} },
-            { assertLodgeExists: async () => undefined },
-            db,
-          );
+          const { finance } = settlementServices(db, { assertLodgeExists: async () => undefined }, { create: async () => {} });
           await finance.createSettlement(
             f.booking.lodgeId,
             {
@@ -1032,7 +1034,7 @@ test(
             await assert.rejects(
               finance.createRevenueSettlement(
                 f.booking.lodgeId,
-                { amount, paymentMethod: 'UPI', idempotencyKey: randomUUID() },
+                manualSettlement(f.account.revision, { amount, paymentMethod: 'UPI' }),
                 f.adminActor.id,
               ),
               /positive/,
@@ -1042,7 +1044,7 @@ test(
           await assert.rejects(
             finance.createRevenueSettlement(
               unpaid.booking.lodgeId,
-              { amount: 100, paymentMethod: 'UPI', idempotencyKey: randomUUID() },
+              manualSettlement(unpaid.account.revision, { amount: 100, paymentMethod: 'UPI' }),
               randomUUID(),
             ),
           );

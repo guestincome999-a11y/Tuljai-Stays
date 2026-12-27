@@ -14,6 +14,7 @@ export interface FinanceFilters {
   endDate?: string;
   day?: string;
   page?: number;
+  settlementPage?: number;
   kind?: string;
   format?: string;
 }

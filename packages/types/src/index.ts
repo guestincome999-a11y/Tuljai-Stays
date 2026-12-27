@@ -8,6 +8,7 @@ export * from './lodging';
 export * from './notifications';
 export * from './operations';
 export * from './owner-finance';
+export * from './settlement-account';
 export * from './festival-operations';
 
 export * from './lodge-financials';

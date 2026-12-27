@@ -1,4 +1,5 @@
 import type { LodgeFinancialPage } from './lodge-financials';
+import type { RevenueSettlementDestination } from './settlement-account';
 
 export interface FinanceBooking {
   id: string;
@@ -57,14 +58,16 @@ export interface OwnerFinancePage {
   };
   payments: CommissionPaymentRecord[];
   paymentTotalItems: number;
-  settlements: {
+  settlementHasMore?: boolean;
+  settlements: (RevenueSettlementDestination & {
     id: string;
     amount: string;
     reference: string | null;
     settledAt: string;
     paymentMethod: string;
     commissionDeducted: string;
-  }[];
+    notes: string | null;
+  })[];
 }
 
 export type OwnerFinanceSummary = Pick<
@@ -117,15 +120,14 @@ export interface CommissionHistoryPage {
   page: number;
   summary: { receivedPaise: number; receivedCount: number; pending: string; owners: number };
 }
-export interface RevenueSettlementDetail {
+export interface RevenueSettlementDetail extends RevenueSettlementDestination {
   id: string;
   amount: string;
   commissionDeducted: string;
   reference: string | null;
   settledAt: string;
   paymentMethod: string;
-  bankName: string | null;
-  accountLast4: string | null;
+  notes: string | null;
   bookings: { bookingId: string; bookingCode: string; commission: string }[];
   totalItems: number;
   page: number;

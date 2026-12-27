@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { apiClient } from '../../api/client';
+import { useSettlementRefresh } from '../../hooks/useSettlementRefresh';
 
 import { FinKpi, FinPanel, formatMoney } from './FinanceUi';
 import { FinancialAdjustmentForm } from './FinancialAdjustmentForm';
@@ -17,6 +18,7 @@ export function LodgeRevenueLedger({
   initialExpanded = false,
   initialStartDate = '',
   initialEndDate = '',
+  watchSettlements = false,
 }: {
   lodgeId?: string;
   revision?: number;
@@ -24,6 +26,7 @@ export function LodgeRevenueLedger({
   initialExpanded?: boolean;
   initialStartDate?: string;
   initialEndDate?: string;
+  watchSettlements?: boolean;
 }) {
   const router = useRouter();
   const [data, setData] = useState<LodgeFinancialPage | null>(null);
@@ -55,6 +58,7 @@ export function LodgeRevenueLedger({
         );
     }
   }, [lodgeId, page, from, to]);
+  useSettlementRefresh(load, watchSettlements);
   useEffect(() => {
     void load();
     return () => {

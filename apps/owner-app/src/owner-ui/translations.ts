@@ -40,8 +40,11 @@ export const marathiTranslations: Record<string, string> = {
   'Reception & tools': 'रिसेप्शन आणि साधने',
   'Lodge Management': 'लॉज व्यवस्थापन',
   'Amenities, categories, photos and pricing': 'सुविधा, श्रेणी, फोटो आणि दर',
-  'Contact Tuljai Stays admin to update lodge or account details.':
-    'लॉज किंवा खात्याचे तपशील बदलण्यासाठी तुळजाई स्टेज प्रशासनाशी संपर्क साधा.',
+  'Contact Tuljai Stays admin to update lodge information.':
+    'लॉजची माहिती बदलण्यासाठी तुळजाई स्टेज प्रशासनाशी संपर्क साधा.',
+  'Settlement Account': 'सेटलमेंट खाते',
+  'Add a bank account or UPI ID to receive settlements': 'सेटलमेंट मिळवण्यासाठी बँक खाते किंवा UPI आयडी जोडा',
+  'Manage bank account and UPI details': 'बँक खाते आणि UPI तपशील व्यवस्थापित करा',
   'Comfort for the pilgrims. Growth for your lodge.': 'यात्रेकरूंसाठी आराम. तुमच्या लॉजची प्रगती.',
   'Bank details are managed by Tuljai Stays admin. Contact support to request an update.':
     'बँक तपशील तुळजाई स्टेज प्रशासन व्यवस्थापित करते. बदलासाठी मदत विभागाशी संपर्क साधा.',

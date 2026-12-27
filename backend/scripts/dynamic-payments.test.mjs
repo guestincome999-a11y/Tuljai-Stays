@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 
+import { exampleBank, manualSettlement, settlementServices } from './settlement-test-fixture.mjs';
+
 const require = createRequire(import.meta.url);
 require('ts-node').register({
   project: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
@@ -25,9 +27,6 @@ const {
 } = require('../src/modules/bookings/booking-availability.service.ts');
 const { BookingLocksService } = require('../src/modules/bookings/booking-locks.service.ts');
 const { BookingsService } = require('../src/modules/bookings/bookings.service.ts');
-const {
-  LodgeCommissionFinanceService,
-} = require('../src/modules/lodges/commission-finance.service.ts');
 const { LodgeAccessService } = require('../src/modules/lodges/lodge-access.service.ts');
 const { PaymentsService } = require('../src/modules/payments/payments.service.ts');
 const { RefundsService } = require('../src/modules/payments/refunds.service.ts');
@@ -172,7 +171,7 @@ test(
         db,
       );
       const locks = new BookingLocksService(availability, config, db);
-      const finance = new LodgeCommissionFinanceService(audit, access, db);
+      const { accounts, finance } = settlementServices(db, access, audit);
       const adminRow = await db.user.create({ data: {} });
       const admin = { id: adminRow.id, roles: ['ADMIN'], isActive: true, phoneNumber: null };
       const orders = new Map();
@@ -214,7 +213,7 @@ test(
       }
       async function fixture(amount = 3000) {
         const pilgrim = await db.user.create({ data: {} });
-        const owner = await db.user.create({ data: {} });
+        const owner = await db.user.create({ data: { roles: ['OWNER'] } });
         const city = await db.city.create({
           data: { name: 'Payment test', slug: randomUUID(), state: 'MH', country: 'IN' },
         });
@@ -893,12 +892,11 @@ test(
               expected.outstandingCommission,
             );
             if (payable > 0) {
+              const account = await accounts.updateOwnerAccount(f.owner.id, { revision: null, bank: exampleBank });
               await finance.createRevenueSettlement(
                 f.lodge.id,
                 {
-                  amount: payable,
-                  paymentMethod: 'CASH',
-                  idempotencyKey: randomUUID(),
+                  ...manualSettlement(account.revision, { amount: payable }),
                 },
                 admin.id,
               );
