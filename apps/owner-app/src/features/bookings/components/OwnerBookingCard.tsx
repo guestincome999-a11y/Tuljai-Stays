@@ -4,11 +4,13 @@ import { StyleSheet, View } from 'react-native';
 import { Card, Text, useTheme } from 'react-native-paper';
 
 import { StatusBadge } from '../../../owner-ui/components';
+import { useOwnerApp } from '../../../owner-ui/OwnerAppProvider';
 import { radius, spacing } from '../../../owner-ui/theme';
 import { ownerColors } from '../../../owner-ui/theme';
 import {
   formatCheckOut,
   formatDateKey,
+  formatPaise,
   getPaymentLabel,
   getRoomRequirement,
   getStatusLabel,
@@ -16,15 +18,18 @@ import {
 
 interface OwnerBookingCardProps {
   booking: OwnerBookingSummary;
+  balanceDuePaise?: number;
   onOpen: (booking: OwnerBookingSummary) => void;
 }
 
 // Intentionally minimal: no phone, email, WhatsApp, ID documents or address.
 export const OwnerBookingCard = memo(function OwnerBookingCard({
   booking,
+  balanceDuePaise,
   onOpen,
 }: OwnerBookingCardProps) {
   const theme = useTheme();
+  const { tr } = useOwnerApp();
 
   return (
     <Card
@@ -84,12 +89,12 @@ export const OwnerBookingCard = memo(function OwnerBookingCard({
             }}
             variant="bodySmall"
           >
-            {getPaymentLabel(booking.paymentStatus)}
+            {getPaymentLabel(balanceDuePaise === undefined ? booking.paymentStatus : 'ADVANCE_PAID')}
           </Text>
         </View>
-        {Number(booking.commissionOutstandingAmount ?? 0) > 0 ? (
-          <Text style={[styles.commission, { color: theme.colors.primary }]} variant="labelMedium">
-            Commission due - Rs. {formatMoney(booking.commissionOutstandingAmount ?? null)}
+        {balanceDuePaise !== undefined ? (
+          <Text style={{ color: theme.colors.primary }} variant="titleSmall">
+            {tr('Balance to collect')} · {formatPaise(balanceDuePaise)}
           </Text>
         ) : null}
       </Card.Content>
@@ -113,10 +118,6 @@ const styles = StyleSheet.create({
   },
   content: {
     gap: spacing.xs,
-  },
-  commission: {
-    alignSelf: 'flex-start',
-    marginTop: spacing.xs,
   },
   header: {
     alignItems: 'center',

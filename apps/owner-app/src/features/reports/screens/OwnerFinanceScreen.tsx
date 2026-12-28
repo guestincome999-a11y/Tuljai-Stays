@@ -660,9 +660,6 @@ export function OwnerFinanceScreen({
                 <Text style={s.notice}>
                   This shows verified lodge settlements and the remaining amount payable to your lodge.
                 </Text>
-                <Text>
-                  Owner payments to Tuljai Stays are shown separately in Commission Payment History.
-                </Text>
               </>
             ) : (
               <>

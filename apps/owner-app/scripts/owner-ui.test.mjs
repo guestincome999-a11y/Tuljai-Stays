@@ -77,6 +77,59 @@ function bookingApi(client) {
   });
 }
 
+test('payout receivable totals only outstanding partial bookings across all pages', async () => {
+  const advance = {
+    balanceAmount: '1499.95',
+    paymentSnapshot: { mode: 'PARTIAL' },
+    paymentStatus: 'ADVANCE_PAID',
+    status: 'QR_GENERATED',
+  };
+  const pages = [
+    [
+      { ...advance, id: 'upcoming' },
+      { ...advance, id: 'newly-collected' },
+      { ...advance, id: 'collected', balanceAmount: '0', paymentStatus: 'FULLY_PAID' },
+      { ...advance, id: 'online', paymentSnapshot: { mode: 'ONLINE' } },
+      { ...advance, id: 'cash', paymentSnapshot: { mode: 'PAY_AT_LODGE' } },
+      { ...advance, id: 'no-show', status: 'NO_SHOW' },
+      { ...advance, id: 'cancelled', status: 'CANCELLED' },
+      { ...advance, id: 'pending', paymentStatus: 'PENDING' },
+      { ...advance, id: 'refunded', paymentStatus: 'REFUNDED' },
+    ],
+    [
+      { ...advance, id: 'upcoming' },
+      { ...advance, id: 'newly-collected', balanceAmount: '0', paymentStatus: 'FULLY_PAID' },
+      { ...advance, id: 'staying', status: 'CHECKED_IN', balanceAmount: '400.10' },
+      { ...advance, id: 'checked-out', status: 'CHECKED_OUT', balanceAmount: '200.25' },
+    ],
+  ];
+  const signal = new AbortController().signal;
+  const calls = [];
+  const { listPayoutReceivables } = load('features/bookings/api/payout-receivables-api.ts', {
+    '../../../api/client': {
+      apiClient: {
+        get: async (path, options) => {
+          assert.equal(path, '/owner/bookings');
+          assert.equal(options.params.lodgeId, 'lodge-1');
+          assert.equal(options.params.payment, 'PREPAID');
+          assert.equal(options.signal, signal);
+          const { page } = options.params;
+          calls.push(page);
+          return { items: pages[page - 1], totalPages: pages.length };
+        },
+      },
+    },
+  });
+
+  const result = await listPayoutReceivables('lodge-1', signal);
+  assert.deepEqual(calls, [1, 2]);
+  assert.deepEqual(
+    Array.from(result.items, ({ booking }) => booking.id),
+    ['upcoming', 'staying', 'checked-out'],
+  );
+  assert.equal(result.totalPaise, 210030);
+});
+
 test('accept/reject are mutually exclusive across simultaneous UI and push actions', async () => {
   let release;
   const calls = [];

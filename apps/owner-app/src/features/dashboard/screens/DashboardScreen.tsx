@@ -13,7 +13,8 @@ import { useRealtime } from '../../../realtime/realtime-provider';
 import { useOwnerAnnouncements } from '../../announcements/hooks/useOwnerAnnouncements';
 import { OwnerBookingCard } from '../../bookings/components/OwnerBookingCard';
 import { useOwnerBookings } from '../../bookings/hooks/useOwnerBookings';
-import { indiaDateKey } from '../../bookings/utils/booking-display';
+import { usePayoutReceivables } from '../../bookings/hooks/usePayoutReceivables';
+import { formatPaise, indiaDateKey } from '../../bookings/utils/booking-display';
 import { getOwnerLodgeDetails } from '../../lodge-management/api/owner-amenities-api';
 import { useAssignedLodges } from '../../lodges/hooks/useAssignedLodges';
 import { useUnreadNotificationCount } from '../../notifications/hooks/useOwnerNotifications';
@@ -35,6 +36,7 @@ export function DashboardScreen() {
   const selectedLodge = assignedLodges.selectedLodge;
   const lodgeId = selectedLodge?.id ?? null;
   const finance = useOwnerFinanceSummary(lodgeId);
+  const payouts = usePayoutReceivables(lodgeId);
   const financeDashboard = finance.data?.dashboard;
   const todayBookings = useOwnerBookings(lodgeId, null, { createdOn: indiaDateKey(), limit: 1 });
   const availableTonight = useTonightAvailability(
@@ -87,15 +89,11 @@ export function DashboardScreen() {
       onPress: () => router.push({ pathname: '/(app)/reports', params: { view: 'today-revenue' } }),
     },
     {
-      label: tr('Commission Pending'),
-      value:
-        finance.data?.reconciliation?.status === 'REVIEW_REQUIRED'
-          ? tr('Under review')
-          : formatMoney(financeDashboard?.fullOnlineCommissionPending),
-      detail: tr('Full online payments'),
-      icon: 'bank-transfer-in',
-      onPress: () =>
-        router.push({ pathname: '/(app)/reports', params: { view: 'online-commission' } }),
+      label: tr('Payout Receivable'),
+      value: payouts.data ? formatPaise(payouts.data.totalPaise) : '—',
+      detail: tr('Guest balances to collect'),
+      icon: 'hand-coin-outline',
+      onPress: () => router.push('/(app)/payout-receivable'),
     },
   ] as const;
   const bellAlertCount = notifications.unreadCount;
@@ -142,12 +140,14 @@ export function DashboardScreen() {
             void todayBookings.refresh();
             void roomBoard.refresh();
             void finance.refresh();
+            void payouts.refresh();
           }}
           refreshing={
             assignedLodges.isRefreshing ||
             todayBookings.isRefreshing ||
             roomBoard.isRefreshing ||
-            finance.isRefreshing
+            finance.isRefreshing ||
+            payouts.isRefreshing
           }
           tintColor={theme.colors.primary}
         />

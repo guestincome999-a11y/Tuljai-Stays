@@ -159,17 +159,6 @@ export function ProfileScreen() {
           />
         ) : null}
         <List.Item
-          title={tr('Commission & Settlements')}
-          description={tr('View commission, ledger and settlements')}
-          left={(props) => (
-            <List.Icon {...props} color={ownerColors.primary} icon="cash-multiple" />
-          )}
-          right={(props) => <List.Icon {...props} icon="chevron-right" />}
-          onPress={() =>
-            router.push({ pathname: '/(app)/reports', params: { view: 'settlements' } })
-          }
-        />
-        <List.Item
           title={tr('Support')}
           description="tuljaistays@gmail.com"
           left={(props) => <List.Icon {...props} color={ownerColors.primary} icon="lifebuoy" />}
@@ -261,12 +250,6 @@ export function ProfileScreen() {
           right={(props) => <List.Icon {...props} icon="chevron-right" />}
           title={tr('Announcements')}
           onPress={() => router.push('/(app)/announcements')}
-        />
-        <List.Item
-          left={(props) => <List.Icon {...props} icon="chart-box-outline" />}
-          right={(props) => <List.Icon {...props} icon="chevron-right" />}
-          title={tr('Reports')}
-          onPress={() => router.push('/(app)/reports')}
         />
         <List.Item
           left={(props) => <List.Icon {...props} icon="cog-outline" />}

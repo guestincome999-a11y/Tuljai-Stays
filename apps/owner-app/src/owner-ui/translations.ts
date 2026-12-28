@@ -1,5 +1,6 @@
 export const marathiTranslations: Record<string, string> = {
   Home: 'मुख्यपृष्ठ',
+  Back: 'मागे',
   Rooms: 'खोल्या',
   More: 'अधिक',
   'Welcome, Owner': 'स्वागत आहे, मालक',
@@ -30,8 +31,6 @@ export const marathiTranslations: Record<string, string> = {
   Address: 'पत्ता',
   'Bank Details': 'बँक तपशील',
   'Managed securely by Tuljai Stays admin': 'तुळजाई स्टेज प्रशासनाद्वारे सुरक्षितपणे व्यवस्थापित',
-  'Commission & Settlements': 'कमिशन आणि हिशोब',
-  'View commission, ledger and settlements': 'कमिशन, खातेवही आणि हिशोब पहा',
   Support: 'मदत',
   'Terms & Privacy': 'अटी आणि गोपनीयता',
   'App terms and data policy': 'अॅपच्या अटी आणि डेटा धोरण',
@@ -88,8 +87,14 @@ export const marathiTranslations: Record<string, string> = {
   'Pending Bookings': 'प्रलंबित बुकिंग',
   "Today's Bookings": 'आजची बुकिंग',
   "Today's Revenue": 'आजचे उत्पन्न',
-  'Commission Pending': 'प्रलंबित कमिशन',
-  'Full online payments': 'पूर्ण ऑनलाइन देयके',
+  'Payout Receivable': 'येणे बाकी',
+  'Guest balances to collect': 'पाहुण्यांकडून घ्यायची रक्कम',
+  'Balance to collect': 'घ्यायची बाकी रक्कम',
+  'Remaining balances guests owe at the lodge after paying an online advance.':
+    'ऑनलाइन आगाऊ रक्कम भरल्यानंतर पाहुण्यांनी लॉजवर भरायची उर्वरित रक्कम.',
+  'No guest balances to collect': 'पाहुण्यांकडून कोणतीही रक्कम येणे बाकी नाही',
+  'Connect to load pending guest payments.': 'पाहुण्यांची बाकी रक्कम पाहण्यासाठी इंटरनेटशी कनेक्ट करा.',
+  'Pending guest payments could not be loaded.': 'पाहुण्यांची बाकी रक्कम लोड होऊ शकली नाही.',
   'Under review': 'तपासणी सुरू आहे',
   Tonight: 'आज रात्री',
   'Available tonight': 'आज रात्री उपलब्ध',
@@ -100,8 +105,6 @@ export const marathiTranslations: Record<string, string> = {
   'Payments and refunds recorded today in India time.':
     'भारतीय वेळेनुसार आज नोंदवलेली देयके आणि परतावे.',
   'This financial breakdown is currently unavailable.': 'हा आर्थिक तपशील सध्या उपलब्ध नाही.',
-  'Tuljai Stays deducts commission on full online payments when settling your revenue.':
-    'तुमचे उत्पन्न देताना तुळजाई स्टेज पूर्ण ऑनलाइन देयकांवरील कमिशन वजा करते.',
   'Available Rooms': 'उपलब्ध खोल्या',
   'Occupied Rooms': 'भरलेल्या खोल्या',
   Maintenance: 'देखभाल',
