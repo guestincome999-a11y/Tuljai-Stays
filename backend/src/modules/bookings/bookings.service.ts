@@ -680,7 +680,7 @@ export class BookingsService {
                 .filter((c) => c.status === 'PAID')
                 .reduce((sum, c) => sum + moneyToPaise(c.amount), 0)
             : 0,
-          retainedAdvanceAllocation: retainedAdvance ? 'REQUIRES_FINANCE_REVIEW' : null,
+          retainedAdvanceAllocation: retainedAdvance ? 'TULJAI_STAYS_CANCELLATION_REVENUE' : null,
         };
         await tx.booking.update({
           data: {

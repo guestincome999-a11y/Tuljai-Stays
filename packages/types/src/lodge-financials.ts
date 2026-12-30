@@ -73,6 +73,7 @@ export interface LodgeFinancialBooking {
 }
 
 export interface LodgeFinancialPage {
+  cancellationRevenue?: string;
   analytics: {
     daily: { date: string; revenue: string }[];
     lodges: {

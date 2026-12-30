@@ -12,6 +12,11 @@ import type {
 
 import { PrismaService } from '../prisma/prisma.service';
 
+import {
+  cancellationFinanceJoin,
+  financePaymentStatus,
+  unallocatedOnlinePaise,
+} from './cancellation-finance';
 import { AdminFinanceQueryDto } from './dto/admin-finance-query.dto';
 
 export const bookingMode = Prisma.sql`COALESCE(b.payment_snapshot->>'mode',
@@ -32,7 +37,7 @@ const entryStatus = Prisma.sql`CASE
   ELSE 'POSTED' END`;
 const settlementState = Prisma.sql`CASE
   WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED'
-  WHEN f.gross_paise=0 AND f.online_paise>f.refund_paise THEN 'HELD_FOR_REVIEW'
+  WHEN NOT f.eligible AND ${unallocatedOnlinePaise}>0 THEN 'HELD_FOR_REVIEW'
   WHEN f.partial_set_off_paise>0 AND f.payable_paise=0 THEN 'SETTLED'
   WHEN f.settled_paise>0 AND f.payable_paise>0 THEN 'PARTIALLY_SETTLED'
   WHEN f.settled_paise>0 THEN 'SETTLED'
@@ -166,11 +171,13 @@ export class AdminFinanceWorkspaceService {
   private bookingWhere(query: AdminFinanceQueryDto, id?: string) {
     return Prisma.sql`FROM lodge_booking_financials f JOIN bookings b ON b.id=f.booking_id
       JOIN lodges lo ON lo.id=f.lodge_id LEFT JOIN lodge_commission_ledger l ON l.booking_id=b.id
+      ${cancellationFinanceJoin}
       WHERE (b.deleted_at IS NULL OR (${Boolean(id)} AND EXISTS(SELECT 1 FROM lodge_financial_entries e WHERE e.booking_id=b.id)))
       AND (${id ?? null}::uuid IS NULL OR b.id=${id ?? null}::uuid)
       AND (${query.lodgeId ?? null}::uuid IS NULL OR f.lodge_id=${query.lodgeId ?? null}::uuid)
       AND (${query.mode ?? null}::text IS NULL OR ${bookingMode}=${query.mode ?? null})
-      AND (${query.status ?? null}::text IS NULL OR b.payment_status::text=${query.status ?? null})
+      AND (${query.status ?? null}::text IS NULL OR ${financePaymentStatus}=${query.status ?? null})
+      AND (${query.bookingStatus ?? null}::text IS NULL OR b.status::text=${query.bookingStatus ?? null})
       AND (${query.settlementStatus ?? null}::text IS NULL OR ${settlementState}=${query.settlementStatus ?? null})
       ${query.receivableOnly ? Prisma.sql`AND f.payable_paise>0` : Prisma.empty}
       ${istDateRange(bookingDay, query)}
@@ -181,7 +188,7 @@ export class AdminFinanceWorkspaceService {
     return Prisma.sql`
       SELECT b.id AS "bookingId",b.booking_code AS "bookingCode",b.guest_name AS "guestName",lo.id AS "lodgeId",lo.name AS "lodgeName",
         b.created_at AT TIME ZONE 'UTC' AS "createdAt",b.check_in_date::text AS "checkInDate",b.check_out_date::text AS "checkOutDate",
-        b.payment_status::text AS "paymentStatus",b.status::text AS status,${bookingMode} AS "paymentMode",
+        ${financePaymentStatus} AS "paymentStatus",b.status::text AS status,${bookingMode} AS "paymentMode",
         ${settlementState} AS "settlementStatus",b.total_amount::text AS "totalAmount",l.base_amount::text AS "commissionBase",
         (f.online_paise/100.0)::numeric(16,2)::text AS gross,
         (f.online_paise/100.0)::numeric(16,2)::text AS "onlineCollected",
@@ -192,7 +199,8 @@ export class AdminFinanceWorkspaceService {
         ((f.payable_paise+${payoutCommission})/100.0)::numeric(16,2)::text AS "ownerBeforeCommission",
         (f.generated_paise/100.0)::numeric(16,2)::text AS generated,
         (f.adjustment_paise/100.0)::numeric(16,2)::text AS adjustments,
-        (CASE WHEN f.gross_paise=0 THEN GREATEST(f.online_paise-f.refund_paise,0) ELSE 0 END/100.0)::numeric(16,2)::text AS held,
+        (CASE WHEN NOT f.eligible THEN ${unallocatedOnlinePaise} ELSE 0 END/100.0)::numeric(16,2)::text AS held,
+        (cancellation.retained_paise/100.0)::numeric(16,2)::text AS "cancellationRevenue",
         ((f.deducted_paise-f.offset_paise-f.partial_set_off_paise)/100.0)::numeric(16,2)::text AS "commissionPaidSeparately",
         (f.offset_paise/100.0)::numeric(16,2)::text AS "commissionOffset",
         (f.partial_set_off_paise/100.0)::numeric(16,2)::text AS "commissionSetOff",

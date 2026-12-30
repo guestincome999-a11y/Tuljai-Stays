@@ -30,6 +30,7 @@ import { partialBookingFinance } from '../bookings/partial-booking-finance';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeEventsService } from '../realtime/realtime-events.service';
 
+import { cancellationFinanceJoin, unallocatedOnlinePaise } from './cancellation-finance';
 import { CreateCommissionSettlementDto } from './dto/commission-settlement.dto';
 import { FinancialAdjustmentDto } from './dto/financial-adjustment.dto';
 import { FinancialQueryDto } from './dto/financial-query.dto';
@@ -64,8 +65,10 @@ export class LodgeCommissionFinanceService {
           WHEN b.payment_status='PAY_AT_LODGE' THEN GREATEST(COALESCE(b.total_amount,0)-COALESCE(r.offline,0),0)
           ELSE COALESCE(b.balance_amount,0) END AS due,
         CASE WHEN b.status='CANCELLED' AND COALESCE((b.cancellation_policy->>'nonRefundableAdvanceRetained')::numeric,0)>0
-          THEN GREATEST(COALESCE(r.online,0)-COALESCE(f.refunded,0),0) ELSE 0 END AS retained
+          THEN cancellation.retained_paise/100.0 ELSE 0 END AS retained,
+        cancellation.retained_paise/100.0 AS cancellation_revenue
       FROM bookings b JOIN lodges l ON l.id=b.lodge_id LEFT JOIN receipts r ON r.booking_id=b.id LEFT JOIN refunds f ON f.booking_id=b.id
+      ${cancellationFinanceJoin}
       WHERE b.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM finance_trash ft WHERE ft.booking_id=b.id AND ft.restored_at IS NULL)
     )`;
     return this.prisma.$transaction(
@@ -77,16 +80,19 @@ export class LodgeCommissionFinanceService {
           COALESCE(SUM(total_amount) FILTER (WHERE mode='PAY_AT_LODGE' AND status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW')),0)::text AS "payAtLodgeBookingValue",
           COUNT(*) FILTER (WHERE status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW') AND online+offline>=total_amount AND total_amount>0)::int AS "fullyPaidBookings",
           COUNT(*) FILTER (WHERE payment_status='ADVANCE_PAID' AND status NOT IN ('CANCELLED','REJECTED','EXPIRED','NO_SHOW'))::int AS "partiallyPaidBookings",
-          COALESCE(SUM(retained),0)::text AS "nonRefundableAdvancesRetained"
+          COALESCE(SUM(retained),0)::text AS "nonRefundableAdvancesRetained",
+          COALESCE(SUM(cancellation_revenue),0)::text AS "cancellationRevenue"
         FROM payments`;
         const bookings = await tx.$queryRaw<PaymentMonitoring['bookings']>`${base}
         SELECT p.id,booking_code AS "bookingCode",lodge_name AS "lodgeName",mode AS "paymentMode",COALESCE(total_amount,0)::text AS "totalAmount",
           online::text AS "onlineReceived", due::text AS "remainingAtLodge",offline::text AS "lodgeCollected",collected_at::text AS "collectionTimestamp",
           a.actor_user_id AS "collectionOwnerId", a.metadata->>'collectorName' AS "collectionOwnerName",p.status::text,p.payment_status::text AS "paymentStatus",
           refunded::text AS "refundedAmount",refund_status AS "refundStatus",retained::text AS "retainedAdvance",
+          cancellation_revenue::text AS "cancellationRevenue",
           CASE WHEN p.mode='PARTIAL' AND f.booking_id IS NOT NULL THEN ${partialBookingFinance} END AS "partialFinance",
           i.provider_order_id AS "razorpayOrderId",i.provider_payment_id AS "razorpayPaymentId",i.status::text AS "reconciliationStatus",
-          CASE WHEN retained>0 THEN 'Finance review required: lodge entitlement and commission remain unallocated' END AS "allocationStatus"
+          CASE WHEN p.status='CANCELLED' AND online>refunded+cancellation_revenue
+            THEN 'Refund or reconciliation outstanding' END AS "allocationStatus"
         FROM payments p LEFT JOIN lodge_booking_financials f ON f.booking_id=p.id
         LEFT JOIN LATERAL (
           SELECT provider_order_id,provider_payment_id,status FROM payment_intents
@@ -389,7 +395,7 @@ export class LodgeCommissionFinanceService {
           (f.generated_paise/100.0)::numeric(14,2)::text AS generated,
           (f.eligible_generated_paise/100.0)::numeric(14,2)::text AS "eligibleGenerated",
           (CASE WHEN f.eligible THEN (f.online_paise+f.offline_paise-f.refund_paise)/100.0 ELSE 0 END)::numeric(14,2)::text AS "eligibleReceived",
-          (CASE WHEN NOT f.eligible THEN GREATEST(f.online_paise-f.refund_paise,0) ELSE 0 END/100.0)::numeric(14,2)::text AS held,
+          (CASE WHEN NOT f.eligible THEN ${unallocatedOnlinePaise} ELSE 0 END/100.0)::numeric(14,2)::text AS held,
           ((f.deducted_paise-f.offset_paise-f.partial_set_off_paise)/100.0)::numeric(14,2)::text AS "commissionPaidSeparately",
           l.commission_type AS "commissionType",l.commission_rate_percent::text AS "commissionRate",l.commission_fixed_amount::text AS "commissionFixed",
           (f.commission_paise/100.0)::numeric(14,2)::text AS commission,
@@ -399,15 +405,17 @@ export class LodgeCommissionFinanceService {
           (f.reversal_paise/100.0)::numeric(14,2)::text AS reversals,
           (f.settled_paise/100.0)::numeric(14,2)::text AS settled,
           (f.payable_paise/100.0)::numeric(14,2)::text AS payable,
-          CASE WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED' WHEN NOT f.eligible AND f.online_paise>f.refund_paise THEN 'HELD_FOR_REVIEW'
+          CASE WHEN f.payable_paise<0 THEN 'RECOVERY_REQUIRED' WHEN NOT f.eligible AND ${unallocatedOnlinePaise}>0 THEN 'HELD_FOR_REVIEW'
             WHEN f.partial_set_off_paise>0 AND f.payable_paise=0 THEN 'SETTLED'
-            WHEN f.settled_paise>0 AND f.payable_paise>0 THEN 'PARTIALLY_SETTLED' WHEN f.settled_paise>0 THEN 'SETTLED' ELSE 'UNSETTLED' END AS "settlementStatus",
+            WHEN f.settled_paise>0 AND f.payable_paise>0 THEN 'PARTIALLY_SETTLED' WHEN f.settled_paise>0 THEN 'SETTLED'
+            WHEN b.status='CANCELLED' AND f.payable_paise=0 THEN 'NOT_PAYABLE' ELSE 'UNSETTLED' END AS "settlementStatus",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'reference',s.reference,'amountPaise',a.amount_paise::text,'settledAt',s.settled_at) ORDER BY s.settled_at)
             FROM lodge_revenue_settlement_allocations a JOIN active_lodge_revenue_settlements s ON s.id=a.settlement_id WHERE a.booking_id=b.id),'[]') AS "settlementReferences",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'kind',e.kind,'amountPaise',e.amount_paise::text,'sourceType',e.source_type,'sourceId',e.source_id,'originalEntryId',e.original_entry_id,'occurredAt',e.occurred_at) ORDER BY e.occurred_at,e.id)
             FROM lodge_financial_entries e WHERE e.booking_id=b.id),'[]') AS entries
         FROM lodge_booking_financials f JOIN bookings b ON b.id=f.booking_id JOIN lodges lo ON lo.id=f.lodge_id
         LEFT JOIN lodge_commission_ledger l ON l.booking_id=b.id
+          ${cancellationFinanceJoin}
         ${itemsWhere} AND EXISTS(SELECT 1 FROM lodge_financial_entries e WHERE e.booking_id=b.id)
         ORDER BY b.created_at DESC,b.id DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}`);
         const issues = await this.reconciliation(tx, scope);
@@ -431,8 +439,16 @@ export class LodgeCommissionFinanceService {
           (COALESCE(SUM(eligible_generated_paise) FILTER(WHERE day>=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date-6 AND day<=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date),0)/100.0)::numeric(16,2)::text AS week,
           (COALESCE(SUM(eligible_generated_paise) FILTER(WHERE day>=date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AND day<=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date),0)/100.0)::numeric(16,2)::text AS month
         FROM scoped`);
+        const [cancellations] = !scope
+          ? await tx.$queryRaw<{ revenue: string }[]>`
+            SELECT (COALESCE(SUM(cancellation.retained_paise),0)/100.0)::numeric(16,2)::text AS revenue
+            FROM lodge_booking_financials f JOIN bookings b ON b.id=f.booking_id
+            ${cancellationFinanceJoin}
+            ${where} AND b.status='CANCELLED' AND b.deleted_at IS NULL`
+          : [];
         return {
           summary,
+          cancellationRevenue: cancellations?.revenue,
           items,
           page,
           totalItems: query.receivableOnly ? summary.receivableBookings : summary.bookings,
@@ -527,7 +543,10 @@ export class LodgeCommissionFinanceService {
         UNION ALL SELECT 'INELIGIBLE_COMMISSION',COUNT(*)::int FROM scoped f JOIN bookings b ON b.id=f.booking_id
           WHERE (NOT public.tuljai_commission_is_eligible(b.status::text,b.payment_status::text) OR b.deleted_at IS NOT NULL)
             AND f.commission_paise>f.reversal_paise
-        UNION ALL SELECT 'CANCELLED_FUNDS_HELD',COUNT(*)::int FROM scoped f WHERE f.status::text IN ('CANCELLED','REJECTED','EXPIRED') AND f.online_paise>f.refund_paise
+        UNION ALL SELECT 'CANCELLED_FUNDS_HELD',COUNT(*)::int
+          FROM scoped f JOIN bookings b ON b.id=f.booking_id
+          ${cancellationFinanceJoin}
+          WHERE f.status IN ('CANCELLED','REJECTED','EXPIRED') AND ${unallocatedOnlinePaise}>0
       ) SELECT * FROM checks WHERE count>0`);
     return rows;
   }

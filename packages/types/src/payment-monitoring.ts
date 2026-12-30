@@ -16,6 +16,7 @@ export interface PaymentMonitoring {
     fullyPaidBookings: number;
     partiallyPaidBookings: number;
     nonRefundableAdvancesRetained: string;
+    cancellationRevenue: string;
   };
   bookings: Array<{
     id: string;
@@ -34,6 +35,7 @@ export interface PaymentMonitoring {
     refundedAmount: string;
     refundStatus: string | null;
     retainedAdvance: string;
+    cancellationRevenue: string;
     allocationStatus: string | null;
     partialFinance?: PartialBookingFinance | null;
     razorpayOrderId?: string | null;

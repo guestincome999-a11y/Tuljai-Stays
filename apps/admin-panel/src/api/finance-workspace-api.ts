@@ -18,6 +18,7 @@ export interface FinanceFilters {
   endDate?: string;
   mode?: string;
   status?: string;
+  bookingStatus?: string;
   kind?: string;
   settlementStatus?: string;
   lodgeId?: string;

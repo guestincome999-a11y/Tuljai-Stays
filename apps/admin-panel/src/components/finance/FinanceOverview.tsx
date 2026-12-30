@@ -165,6 +165,7 @@ export function FinanceOverview() {
   );
   const pendingAmount = pending === undefined ? undefined : paiseAmount(pending.toString());
   const totals = summary.data?.summary;
+  const cancellationRevenue = summary.data?.cancellationRevenue;
 
   return (
     <div className="fin-stack">
@@ -183,6 +184,9 @@ export function FinanceOverview() {
                 downloadCsv('tuljai-finance-overview.csv', [
                   ['Metric', 'INR', 'Period'],
                   ['Total booking revenue', totals.generated, 'All dates'],
+                  ...(cancellationRevenue === undefined
+                    ? []
+                    : [['Tuljai Stays cancellation revenue', cancellationRevenue, 'All dates']]),
                   ['Total commission earned', totals.commission, 'All dates'],
                   ['Payable to lodge owners', payable.data.payable, 'All dates'],
                   ['Pending refunds with a calculated amount', pendingAmount, 'All dates'],
@@ -209,7 +213,11 @@ export function FinanceOverview() {
           <FinanceMetric
             label="Total Booking Revenue"
             amount={totals?.generated}
-            description="Value of bookings eligible for revenue."
+            description={
+              cancellationRevenue === undefined
+                ? 'Eligible lodge booking value.'
+                : `Eligible lodge booking value. TJS cancellation revenue: ${formatMoney(cancellationRevenue)}.`
+            }
             icon="chart"
             href={`${financeRoot}/bookings`}
             link="View bookings"

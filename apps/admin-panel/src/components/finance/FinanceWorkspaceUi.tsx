@@ -202,11 +202,19 @@ const statusNames: Record<string, string> = {
   FULLY_PAID: 'Fully paid',
   NOT_PAYABLE: 'No payout due',
   NOT_REQUIRED: 'Not required',
+  CANCELLATION_CHARGE_RETAINED: 'Charge retained',
+  REFUND_REVIEW_REQUIRED: 'Refund needs review',
 };
 export function FinanceStatus({ status }: { status: string }) {
-  const tone = ['SETTLED', 'PAID', 'FULLY_PAID', 'PROCESSED', 'COMPLETED', 'POSTED'].includes(
-    status,
-  )
+  const tone = [
+    'SETTLED',
+    'PAID',
+    'FULLY_PAID',
+    'PROCESSED',
+    'COMPLETED',
+    'POSTED',
+    'REFUNDED',
+  ].includes(status)
     ? 'green'
     : [
           'PENDING',
@@ -217,9 +225,11 @@ export function FinanceStatus({ status }: { status: string }) {
           'PARTIALLY_SETTLED',
           'HELD_FOR_REVIEW',
           'REVIEW_REQUIRED',
+          'REFUND_PENDING',
+          'REFUND_REVIEW_REQUIRED',
         ].includes(status)
       ? 'orange'
-      : ['FAILED', 'RECOVERY_REQUIRED'].includes(status)
+      : ['FAILED', 'REFUND_FAILED', 'RECOVERY_REQUIRED'].includes(status)
         ? 'red'
         : 'gray';
   return <FinPill tone={tone}>{statusNames[status] ?? formatLabel(status)}</FinPill>;
@@ -231,6 +241,10 @@ export const paymentStatuses = [
   'FULLY_PAID',
   'PAY_AT_LODGE',
   'REFUNDED',
+  'REFUND_PENDING',
+  'REFUND_FAILED',
+  'REFUND_REVIEW_REQUIRED',
+  'CANCELLATION_CHARGE_RETAINED',
   'FAILED',
   'NOT_REQUIRED',
 ];
@@ -249,6 +263,7 @@ export function FinanceFilterForm({
   statusLabel = 'Payment status',
   statuses,
   kinds,
+  booking,
   settlement,
   searchLabel = 'Booking, lodge or guest',
   dates = true,
@@ -259,6 +274,7 @@ export function FinanceFilterForm({
   statusLabel?: string;
   statuses?: string[];
   kinds?: Record<string, string>;
+  booking?: boolean;
   settlement?: boolean;
   searchLabel?: string;
   dates?: boolean;
@@ -334,6 +350,34 @@ export function FinanceFilterForm({
               {statuses.map((value) => (
                 <option key={value} value={value}>
                   {statusNames[value] ?? formatLabel(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {booking ? (
+          <label className="fin-field">
+            <span>Booking status</span>
+            <select
+              value={draft.bookingStatus ?? ''}
+              onChange={(event) => update('bookingStatus', event.target.value)}
+            >
+              <option value="">All statuses</option>
+              {[
+                'DRAFT',
+                'PENDING_OWNER_APPROVAL',
+                'ACCEPTED',
+                'QR_GENERATED',
+                'CHECKED_IN',
+                'CHECKED_OUT',
+                'COMPLETED',
+                'CANCELLED',
+                'REJECTED',
+                'EXPIRED',
+                'NO_SHOW',
+              ].map((status) => (
+                <option key={status} value={status}>
+                  {formatLabel(status)}
                 </option>
               ))}
             </select>

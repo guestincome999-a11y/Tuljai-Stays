@@ -4,8 +4,11 @@ import type { AdminFinanceBooking } from '@tuljai/types';
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
 
-import { financeBookings, type FinanceFilters } from '../../api/finance-workspace-api';
-import { financeBooking } from '../../api/finance-workspace-api';
+import {
+  financeBooking,
+  financeBookings,
+  type FinanceFilters,
+} from '../../api/finance-workspace-api';
 import { useAdminAuth } from '../../auth/AdminAuthProvider';
 import { hasPermission } from '../../permissions/permissions';
 
@@ -34,8 +37,11 @@ import { FinancialAdjustmentForm } from './FinancialAdjustmentForm';
 const common = ['Booking ID', 'Lodge', 'Guest', 'Payment mode'];
 const revenueColumns = [
   ...common,
-  'Booking total',
+  'Original booking total',
   'Collected',
+  'Refunded',
+  'Lodge booking revenue',
+  'TJS cancellation revenue',
   'Due at lodge',
   'Commission',
   'Owner payable',
@@ -61,7 +67,7 @@ const bookingRule = (row: AdminFinanceBooking) => {
   if (row.commissionRate !== null) return `${row.commissionRate}%`;
   return 'No posted rule';
 };
-const money = (value: string | null) => (value === null ? '—' : formatMoney(value));
+const money = (value: string | null | undefined) => (value == null ? '—' : formatMoney(value));
 
 export function FinanceBookings({
   initial = {},
@@ -105,6 +111,9 @@ export function FinanceBookings({
       ...shared,
       row.totalAmount,
       row.totalCollected,
+      row.refunds,
+      row.eligibleGenerated,
+      row.cancellationRevenue,
       row.remainingAtLodge,
       row.commissionEarned,
       row.payable,
@@ -126,14 +135,15 @@ export function FinanceBookings({
         <FinanceExport
           filename={`tuljai-${variant}-bookings.csv`}
           fetchPage={fetchPage}
-          headings={columns}
-          cells={exportCells}
+          headings={[...columns, 'Booking status']}
+          cells={(row) => [...exportCells(row), formatLabel(row.status)]}
         />
       }
     >
       <FinanceFilterForm
         initial={initial}
         statuses={paymentStatuses}
+        booking={variant === 'revenue'}
         settlement={variant === 'revenue'}
         onApply={(next) => {
           setFilter(next);
@@ -167,6 +177,7 @@ export function FinanceBookings({
                     <td>
                       <strong>{row.bookingCode}</strong>
                       <span className="fin-cell-sub">{financeDate(row.createdAt)}</span>
+                      <FinanceStatus status={row.status} />
                     </td>
                     <td>{row.lodgeName}</td>
                     <td>{row.guestName}</td>
@@ -201,6 +212,9 @@ export function FinanceBookings({
                           <strong>{money(row.totalAmount)}</strong>
                         </td>
                         <td>{money(row.totalCollected)}</td>
+                        <td>{money(row.refunds)}</td>
+                        <td>{money(row.eligibleGenerated)}</td>
+                        <td>{money(row.cancellationRevenue)}</td>
                         <td>{money(row.remainingAtLodge)}</td>
                         <td>{money(row.commissionEarned)}</td>
                         <td>{money(row.payable)}</td>
@@ -269,6 +283,12 @@ export function FinanceBookingDetails({ bookingId }: { bookingId: string }) {
                   { label: 'Payment mode', value: modeLabels[data.paymentMode] },
                   { label: 'Booking amount', value: money(data.totalAmount) },
                   { label: 'Payment status', value: <FinanceStatus status={data.paymentStatus} /> },
+                  { label: 'Booking status', value: <FinanceStatus status={data.status} /> },
+                  { label: 'Lodge booking revenue', value: money(data.eligibleGenerated) },
+                  {
+                    label: 'Tuljai Stays cancellation revenue',
+                    value: money(data.cancellationRevenue),
+                  },
                   { label: 'Collected from pilgrim', value: money(data.totalCollected) },
                   { label: 'Remaining payable at lodge', value: money(data.remainingAtLodge) },
                   { label: 'Collected online', value: money(data.onlineCollected) },

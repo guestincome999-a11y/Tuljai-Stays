@@ -56,6 +56,7 @@ export interface AdminFinanceBooking extends LodgeFinancialBooking {
   lodgeCollected: string;
   totalCollected: string;
   remainingAtLodge: string;
+  cancellationRevenue: string;
   commissionOffset: string;
   commissionSetOff: string;
   commissionEarned: string;

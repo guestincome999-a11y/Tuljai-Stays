@@ -51,8 +51,8 @@ export function PaymentMonitoringPanel() {
                 ['Fully Paid Bookings', data.totals.fullyPaidBookings],
                 ['Partially Paid Bookings', data.totals.partiallyPaidBookings],
                 [
-                  'Non-Refundable Advances Retained',
-                  money(data.totals.nonRefundableAdvancesRetained),
+                  'TJS Cancellation Revenue',
+                  money(data.totals.cancellationRevenue),
                 ],
               ] as const
             ).map(([label, value]) => (
@@ -64,7 +64,7 @@ export function PaymentMonitoringPanel() {
           </div>
           <p className="muted-copy">
             Collections show receipts. Booking value and unpaid lodge balances are shown separately.
-            Cancelled advances remain held for allocation review in the existing finance ledger.
+            Retained cancellation charges are Tuljai Stays revenue.
           </p>
           <div style={{ overflowX: 'auto' }}>
             <table>
@@ -149,13 +149,12 @@ export function PaymentMonitoringPanel() {
                       {booking.status}
                       <br />
                       Refund: {money(booking.refundedAmount)} ({booking.refundStatus ?? 'None'})
-                      {Number(booking.retainedAdvance) > 0 ? (
+                      {Number(booking.cancellationRevenue) > 0 ? (
                         <p>
-                          Retained: {money(booking.retainedAdvance)}
-                          <br />
-                          {booking.allocationStatus}
+                          TJS cancellation revenue: {money(booking.cancellationRevenue)}
                         </p>
                       ) : null}
+                      {booking.allocationStatus ? <p>{booking.allocationStatus}</p> : null}
                     </td>
                   </tr>
                 ))}

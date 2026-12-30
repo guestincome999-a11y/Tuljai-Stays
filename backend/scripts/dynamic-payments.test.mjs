@@ -550,7 +550,9 @@ test(
           const row = monitor.bookings.find((item) => item.id === booking.id);
           assert.equal(Number(row.remainingAtLodge), 0);
           assert.equal(Number(row.retainedAdvance), 500);
-          assert.match(row.allocationStatus, /review/);
+          assert.equal(Number(row.cancellationRevenue), 500);
+          assert.equal(row.allocationStatus, null);
+          assert.equal(Number(row.partialFinance.lodgeRevenueCollected), 0);
           const ledger =
             await db.$queryRaw`SELECT status FROM lodge_commission_ledger WHERE booking_id=${booking.id}::uuid`;
           assert.equal(ledger[0].status, 'VOIDED');

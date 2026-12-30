@@ -200,6 +200,87 @@ test(
       const query = () => new FinancialQueryDto();
       const report = (f) => finance.financialPage({ ...query(), lodgeId: f.lodge.id }, f.admin);
       await t.test(
+        'cancelled payments separate Tuljai Stays revenue from lodge revenue and refunds',
+        async () => {
+          const workspace = new AdminFinanceWorkspaceService(db);
+          const partial = await fixture({ partialSetOff: false });
+          const full = await fixture();
+          const waived = await fixture();
+          async function cancel(f, amount) {
+            await db.booking.update({
+              where: { id: f.booking.id },
+              data: { status: 'CANCELLED', cancelledAt: new Date() },
+            });
+            return db.bookingRefund.create({
+              data: {
+                bookingId: f.booking.id,
+                collectionId: f.collection.id,
+                reference: randomUUID(),
+                providerPaymentId: f.collection.providerPaymentId,
+                amount,
+                eligibleAmount: amount,
+                reason: 'Synthetic cancellation',
+                status: amount ? 'PENDING' : 'NOT_REQUIRED',
+              },
+            });
+          }
+          async function complete(refund) {
+            await db.bookingRefund.update({
+              where: { id: refund.id },
+              data: { status: 'PROCESSED', processedAt: new Date() },
+            });
+          }
+
+          await cancel(partial, 0);
+          const fullRefund = await cancel(full, 80000);
+          const waivedRefund = await cancel(waived, 100000);
+          const pending = await workspace.booking(full.booking.id);
+          assert.equal(pending.status, 'CANCELLED');
+          assert.equal(pending.paymentStatus, 'REFUND_PENDING');
+          assert.equal(pending.cancellationRevenue, '0.00');
+          assert.equal(pending.eligibleGenerated, '0.00');
+          assert.equal(pending.held, '1000.00');
+          assert.ok(
+            (await report(full)).reconciliation.issues.some(
+              (issue) => issue.code === 'CANCELLED_FUNDS_HELD',
+            ),
+          );
+          await complete(fullRefund);
+          await complete(waivedRefund);
+
+          for (const [bookingFixture, paymentStatus, refund, retained] of [
+            [partial, 'CANCELLATION_CHARGE_RETAINED', '0.00', '300.00'],
+            [full, 'REFUNDED', '800.00', '200.00'],
+            [waived, 'REFUNDED', '1000.00', '0.00'],
+          ]) {
+            const { items, totalItems } = await workspace.bookings({
+              ...query(),
+              lodgeId: bookingFixture.lodge.id,
+              bookingStatus: 'CANCELLED',
+              status: paymentStatus,
+            });
+            assert.equal(totalItems, 1);
+            const [row] = items;
+            assert.equal(row.status, 'CANCELLED');
+            assert.equal(row.paymentStatus, paymentStatus);
+            assert.equal(row.refunds, refund);
+            assert.equal(row.cancellationRevenue, retained);
+            assert.equal(row.eligibleGenerated, '0.00');
+            assert.equal(row.eligibleReceived, '0.00');
+            assert.equal(row.settlementStatus, 'NOT_PAYABLE');
+            assert.equal(row.payable, '0.00');
+            assert.equal(row.held, '0.00');
+            const lodgeReport = await report(bookingFixture);
+            assert.equal(lodgeReport.summary.generated, '0.00');
+            assert.equal(lodgeReport.summary.eligibleOnlineReceived, '0.00');
+            assert.equal(lodgeReport.reconciliation.status, 'VERIFIED');
+          }
+          const overview = await finance.financialPage(query(), partial.admin);
+          assert.equal(overview.cancellationRevenue, '500.00');
+          assert.equal(overview.summary.generated, '0.00');
+        },
+      );
+      await t.test(
         'admin records use the active ledger, stored partial terms, and masked settlement history',
         async () => {
           const workspace = new AdminFinanceWorkspaceService(db);
