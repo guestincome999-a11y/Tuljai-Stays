@@ -302,7 +302,7 @@ export function CommissionPaymentHistory({ lodges }: { lodges: LodgeCommissionOv
                   <td>{time(p.verifiedAt ?? p.createdAt)}</td>
                   <td>{p.ownerName}</td>
                   <td>
-                    <Link href={`/admin/commission/${p.lodgeId}`}>{p.lodgeName}</Link>
+                    <Link href={`/admin/finance/commission/accounts/${p.lodgeId}`}>{p.lodgeName}</Link>
                   </td>
                   <td>{p.ownerId}</td>
                   <td>{p.id}</td>
@@ -392,7 +392,7 @@ export function CommissionPaymentHistory({ lodges }: { lodges: LodgeCommissionOv
             <button className="fin-btn fin-btn-outline" onClick={() => setDetail(null)}>
               Close details
             </button>
-            <Link className="fin-btn fin-btn-outline" href={`/admin/commission/${detail.lodgeId}`}>
+            <Link className="fin-btn fin-btn-outline" href={`/admin/finance/commission/accounts/${detail.lodgeId}`}>
               View owner outstanding balance
             </Link>
             <button

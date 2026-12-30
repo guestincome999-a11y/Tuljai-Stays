@@ -15,8 +15,8 @@ export default function FinanceTrashPage() {
           eyebrow="Finance"
           description="Archived test bookings and payouts."
           actions={
-            <Link className="fin-btn" href="/admin/revenue">
-              Back to revenue
+            <Link className="fin-btn fin-btn-outline" href="/admin/finance/bookings">
+              Back to Bookings Revenue
             </Link>
           }
         />

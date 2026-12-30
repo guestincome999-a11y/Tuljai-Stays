@@ -389,7 +389,7 @@ function FestivalControl() {
               <QuickGroup title="Payment emergencies">
                 <a href="#payment-recovery">Pending verification & safe retries →</a>
                 <Link href="/admin/finance">Payments and recovery records →</Link>
-                <Link href="/admin/payments/refunds">Open refund management →</Link>
+                <Link href="/admin/finance/refunds">Open refund management →</Link>
                 <a href="#festival-performance">Recent webhook endpoint errors →</a>
               </QuickGroup>
               <QuickGroup title="Synchronization & system">

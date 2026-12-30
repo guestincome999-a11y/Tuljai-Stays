@@ -15,6 +15,7 @@ import { formatDate, formatInr } from '../dashboard/format';
 import { FinanceStyles } from './FinanceStyles';
 import { FinKpi, FinPanel, FinPill } from './FinanceUi';
 import type { FinTone } from './FinanceUi';
+import { bookingHref } from './FinanceWorkspaceUi';
 
 export interface PaymentsPreset {
   /** Fixed payment method for this view (Razorpay = ONLINE, Pay at lodge = PAY_AT_LODGE). */
@@ -61,6 +62,7 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
   const [data, setData] = useState<AdminPaymentsPage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const status = preset.status ?? (filter === 'ALL' ? undefined : filter);
 
@@ -98,7 +100,7 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
       active = false;
       window.clearInterval(timer);
     };
-  }, [preset.method, page, search, status]);
+  }, [preset.method, page, search, status, refreshKey]);
 
   const counts = new Map((data?.statusCounts ?? []).map((item) => [item.status, item]));
   const total = (data?.statusCounts ?? []).reduce((sum, item) => sum + item.count, 0);
@@ -110,36 +112,40 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
       <FinanceStyles />
       <p className="fin-note">{preset.note}</p>
 
-      <section aria-label="Payment totals" className="fin-kpis">
-        <FinKpi
-          icon="check"
-          label="Successful"
-          meta={plural(counts.get('PAID')?.count ?? 0)}
-          tone="green"
-          value={formatInr(Number(counts.get('PAID')?.amount ?? 0))}
-        />
-        <FinKpi
-          icon="clock"
-          label="Pending"
-          meta={plural(counts.get('PENDING')?.count ?? 0)}
-          tone="orange"
-          value={formatInr(Number(counts.get('PENDING')?.amount ?? 0))}
-        />
-        <FinKpi
-          icon="card"
-          label="Failed or cancelled"
-          meta={`${formatInr(notCollected)} not collected`}
-          tone="red"
-          value={(counts.get('FAILED')?.count ?? 0) + (counts.get('CANCELLED')?.count ?? 0)}
-        />
-        <FinKpi
-          icon="receipt"
-          label="Refunded"
-          meta={plural(counts.get('REFUNDED')?.count ?? 0)}
-          tone="purple"
-          value={formatInr(Number(counts.get('REFUNDED')?.amount ?? 0))}
-        />
-      </section>
+      {data ? (
+        <section aria-label="Payment totals" className="fin-kpis">
+          <FinKpi
+            icon="check"
+            label="Successful"
+            meta={plural(counts.get('PAID')?.count ?? 0)}
+            tone="green"
+            value={formatInr(Number(counts.get('PAID')?.amount ?? 0))}
+          />
+          <FinKpi
+            icon="clock"
+            label="Pending"
+            meta={plural(counts.get('PENDING')?.count ?? 0)}
+            tone="orange"
+            value={formatInr(Number(counts.get('PENDING')?.amount ?? 0))}
+          />
+          <FinKpi
+            icon="card"
+            label="Failed or cancelled"
+            meta={`${formatInr(notCollected)} not collected`}
+            tone="red"
+            value={(counts.get('FAILED')?.count ?? 0) + (counts.get('CANCELLED')?.count ?? 0)}
+          />
+          <FinKpi
+            icon="receipt"
+            label="Refunded"
+            meta={plural(counts.get('REFUNDED')?.count ?? 0)}
+            tone="purple"
+            value={formatInr(Number(counts.get('REFUNDED')?.amount ?? 0))}
+          />
+        </section>
+      ) : loading ? (
+        <div className="fin-skeleton" role="status" aria-label="Loading payment totals" />
+      ) : null}
 
       <FinPanel sub={data ? plural(data.totalItems) : undefined} title="Payment records">
         <div className="fin-toolbar">
@@ -157,7 +163,7 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
                   type="button"
                 >
                   {item === 'ALL' ? 'All' : STATUS_LABEL[item]}
-                  <b>{item === 'ALL' ? total : (counts.get(item)?.count ?? 0)}</b>
+                  {data ? <b>{item === 'ALL' ? total : (counts.get(item)?.count ?? 0)}</b> : null}
                 </button>
               ))}
             </div>
@@ -173,9 +179,16 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
         </div>
 
         {error ? (
-          <p className="error-banner" role="alert">
-            {error}
-          </p>
+          <div className="error-banner" role="alert">
+            {error}{' '}
+            <button
+              className="fin-btn fin-btn-outline"
+              type="button"
+              onClick={() => setRefreshKey((value) => value + 1)}
+            >
+              Retry
+            </button>
+          </div>
         ) : null}
         {loading && !data ? <div aria-label="Loading" className="fin-skeleton" /> : null}
         {data && data.items.length === 0 ? (
@@ -194,6 +207,7 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
                   <th>Reference</th>
                   <th>Date</th>
                   <th className="fin-num">Amount</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -226,6 +240,11 @@ export function PaymentsView({ preset }: { preset: PaymentsPreset }) {
                     </td>
                     <td>{formatDate(row.paidAt ?? row.createdAt)}</td>
                     <td className="fin-num">{formatInr(Number(row.amount))}</td>
+                    <td>
+                      <Link className="fin-btn fin-btn-soft" href={bookingHref(row.bookingId)}>
+                        View Details
+                      </Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>

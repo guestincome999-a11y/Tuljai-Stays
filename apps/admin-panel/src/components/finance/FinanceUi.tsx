@@ -24,6 +24,10 @@ export type FinIconName =
 /* ------------------------------------------------------------ formatting */
 
 export function formatMoney(value: string | number): string {
+  if (typeof value === 'string' && /^-?\d+(\.\d{1,2})?$/.test(value)) {
+    const [whole, fraction = ''] = value.replace(/^-/, '').split('.');
+    return `₹${value.startsWith('-') ? '-' : ''}${BigInt(whole!).toLocaleString('en-IN')}.${fraction.padEnd(2, '0')}`;
+  }
   return `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`;
 }
 
@@ -364,7 +368,7 @@ export function LedgerTable({
   onVoid,
   transactions,
 }: {
-  onVoid: (id: string) => void;
+  onVoid?: (id: string) => void;
   transactions: Transaction[];
 }) {
   if (transactions.length === 0) {
@@ -410,7 +414,7 @@ export function LedgerTable({
                 <FinPill tone={ledgerTone(row.status)}>{formatLabel(row.status)}</FinPill>
               </td>
               <td className="fin-num">
-                {row.status === 'OUTSTANDING' ? (
+                {row.status === 'OUTSTANDING' && onVoid ? (
                   <button
                     className="fin-btn fin-btn-sm fin-btn-danger"
                     onClick={() => onVoid(row.id)}

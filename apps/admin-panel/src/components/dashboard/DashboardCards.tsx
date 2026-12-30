@@ -530,7 +530,7 @@ export function TopLodgesCard({ insights }: { insights: AdminDashboardInsights |
 
 export function SettlementsCard({ operations }: { operations: AdminDashboardOperations | null }) {
   return (
-    <Card action={{ href: '/admin/commission', label: 'Manage' }} title="Owner Settlements">
+    <Card action={{ href: '/admin/finance/commission', label: 'View Commission' }} title="Lodge Commission Receivables">
       {!operations ? <Skeleton /> : <SettlementBody summary={operations.settlements} />}
     </Card>
   );

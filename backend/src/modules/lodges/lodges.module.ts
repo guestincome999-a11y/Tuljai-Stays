@@ -6,6 +6,8 @@ import { PaymentProvidersModule } from '../payments/providers/providers.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 
 
+import { AdminFinanceWorkspaceController } from './admin-finance-workspace.controller';
+import { AdminFinanceWorkspaceService } from './admin-finance-workspace.service';
 import { LodgeCommissionFinanceController } from './commission-finance.controller';
 import { LodgeCommissionFinanceService } from './commission-finance.service';
 import { CommissionPaymentService } from './commission-payment.service';
@@ -24,6 +26,7 @@ import { SettlementAccountService } from './settlement-account.service';
 @Module({
   imports: [BookingAvailabilityModule, NotificationsModule, RealtimeModule, PaymentProvidersModule],
   controllers: [
+    AdminFinanceWorkspaceController,
     FinanceTrashController,
     LodgesController,
     LodgeCommissionController,
@@ -32,6 +35,7 @@ import { SettlementAccountService } from './settlement-account.service';
     SettlementAccountController,
   ],
   providers: [
+    AdminFinanceWorkspaceService,
     FinanceTrashService,
     CommissionPaymentService,
     OwnerFinanceService,

@@ -21,6 +21,9 @@ const { PrismaClient } = require('@prisma/client');
 const {
   BookingAvailabilityService,
 } = require('../src/modules/bookings/booking-availability.service.ts');
+const {
+  AdminFinanceWorkspaceService,
+} = require('../src/modules/lodges/admin-finance-workspace.service.ts');
 const { FinancialQueryDto } = require('../src/modules/lodges/dto/financial-query.dto.ts');
 const { paise, rupees } = require('../src/modules/lodges/finance-money.ts');
 const { FinanceTrashService } = require('../src/modules/lodges/finance-trash.service.ts');
@@ -83,9 +86,17 @@ test(
         db,
         { publishToRole() {}, publishToLodge() {} },
       );
-      async function fixture({ amount = '1000.00', rate = 10, method = 'ONLINE' } = {}) {
+      async function fixture({
+        amount = '1000.00',
+        rate = 10,
+        method = 'ONLINE',
+        partialSetOff,
+      } = {}) {
         const owner = await db.user.create({ data: { roles: ['OWNER'] } });
-        const account = await accounts.updateOwnerAccount(owner.id, { revision: null, bank: exampleBank });
+        const account = await accounts.updateOwnerAccount(owner.id, {
+          revision: null,
+          bank: exampleBank,
+        });
         const admin = await db.user.create({ data: {} });
         const pilgrim = await db.user.create({ data: {} });
         const city = await db.city.create({
@@ -125,6 +136,9 @@ test(
           data: { lodgeId: lodge.id, roomTypeId: type.id, roomNumber: '1' },
         });
         await db.$executeRaw`INSERT INTO lodge_commission_settings(lodge_id,commission_enabled,commission_rate_percent,effective_from) VALUES(${lodge.id}::uuid,true,${rate},CURRENT_TIMESTAMP-interval '1 day')`;
+        if (partialSetOff !== undefined) {
+          await db.$executeRaw`UPDATE system_settings SET value=jsonb_set(value,'{partialCommissionSetOffEnabled}',to_jsonb(${partialSetOff}::boolean)) WHERE key='payment_configuration'`;
+        }
         const booking = await db.booking.create({
           data: {
             bookingCode: randomUUID(),
@@ -134,7 +148,23 @@ test(
             roomId: room.id,
             cityId: city.id,
             status: method === 'ONLINE' ? 'ACCEPTED' : 'CHECKED_IN',
-            paymentStatus: method === 'ONLINE' ? 'FULLY_PAID' : 'PAY_AT_LODGE',
+            paymentStatus:
+              partialSetOff !== undefined
+                ? 'ADVANCE_PAID'
+                : method === 'ONLINE'
+                  ? 'FULLY_PAID'
+                  : 'PAY_AT_LODGE',
+            ...(partialSetOff !== undefined
+              ? {
+                  advanceAmount: 300,
+                  balanceAmount: Number(amount) - 300,
+                  paymentSnapshot: {
+                    mode: 'PARTIAL',
+                    onlineAmount: 300,
+                    lodgeAmount: Number(amount) - 300,
+                  },
+                }
+              : {}),
             guestName: 'Synthetic guest',
             guestPhone: '+919999999999',
             numberOfAdults: 1,
@@ -150,7 +180,7 @@ test(
             bookingId: booking.id,
             method,
             provider: method === 'ONLINE' ? 'RAZORPAY' : null,
-            amount,
+            amount: partialSetOff !== undefined ? 300 : amount,
             status: 'PAID',
             providerPaymentId: method === 'ONLINE' ? `pay_${randomUUID()}` : null,
             paidAt: new Date(),
@@ -169,6 +199,76 @@ test(
       }
       const query = () => new FinancialQueryDto();
       const report = (f) => finance.financialPage({ ...query(), lodgeId: f.lodge.id }, f.admin);
+      await t.test(
+        'admin records use the active ledger, stored partial terms, and masked settlement history',
+        async () => {
+          const workspace = new AdminFinanceWorkspaceService(db);
+          const setOff = await fixture({ partialSetOff: true });
+          const separate = await fixture({ partialSetOff: false });
+          for (const [fixtureData, advanceCommission, pending, payable] of [
+            [setOff, '100.00', '0.00', '200.00'],
+            [separate, '0.00', '100.00', '300.00'],
+          ]) {
+            const filters = {
+              ...query(),
+              lodgeId: fixtureData.lodge.id,
+              mode: 'PARTIAL',
+              search: 'Synthetic guest',
+              limit: 1,
+            };
+            const bookings = await workspace.bookings(filters);
+            assert.equal(bookings.totalItems, 1);
+            assert.equal((await workspace.bookings({ ...filters, page: 2 })).items.length, 0);
+            assert.equal((await workspace.bookings({ ...filters, mode: 'ONLINE' })).totalItems, 0);
+            assert.equal(bookings.items[0].totalCollected, '300.00');
+            assert.equal(Number(bookings.items[0].remainingAtLodge), 700);
+            assert.equal(bookings.items[0].commissionSetOff, advanceCommission);
+            assert.equal(bookings.items[0].pending, pending);
+            assert.equal(bookings.items[0].payable, payable);
+            assert.equal((await report(fixtureData)).summary.payable, payable);
+          }
+          const trend = await workspace.trend(query());
+          assert.deepEqual(
+            trend.modes.find((mode) => mode.mode === 'PARTIAL'),
+            {
+              mode: 'PARTIAL',
+              bookings: 2,
+              revenue: '2000.00',
+            },
+          );
+          const pending = (
+            await workspace.pendingPayouts({ ...query(), search: 'Test owner' })
+          ).items.find((row) => row.lodgeId === separate.lodge.id);
+          assert.equal(pending.beforeCommission, '300.00');
+          assert.equal(pending.commissionApplied, '0.00');
+          assert.equal((await workspace.payoutTotal()).payable, '500.00');
+          const transfer = manualSettlement(setOff.account.revision, { amount: 100 });
+          await finance.createRevenueSettlement(setOff.lodge.id, transfer, setOff.admin.id);
+          await finance.createRevenueSettlement(setOff.lodge.id, transfer, setOff.admin.id);
+          const history = await workspace.completedPayouts({
+            ...query(),
+            search: transfer.reference,
+          });
+          assert.equal(history.totalItems, 1);
+          const [receipt] = history.items;
+          assert.equal(receipt.status, 'PAID');
+          assert.equal(receipt.accountLast4, exampleBank.accountNumber.slice(-4));
+          assert.equal(receipt.amount, '100.00');
+          assert.equal(receipt.destinationSnapshot, undefined);
+          assert.equal((await workspace.payoutTotal()).payable, '400.00');
+          const detail = await workspace.booking(setOff.booking.id);
+          assert.equal(detail.payments[0].reference, setOff.collection.providerPaymentId);
+          assert.equal(detail.settlementReferences[0].reference, transfer.reference);
+          const journal = await workspace.journal({
+            ...query(),
+            search: transfer.reference,
+            kind: 'REVENUE_SETTLEMENT',
+            status: 'POSTED',
+          });
+          assert.equal(journal.totalItems, 1);
+          assert.equal(journal.items[0].amountPaise, '10000');
+        },
+      );
       await t.test(
         'receivable count and booking list track partial and completed settlements',
         async () => {
@@ -247,7 +347,10 @@ test(
         'duplicate settlement retry, per-booking allocation, pending and deducted totals',
         async () => {
           const f = await fixture();
-          const dto = manualSettlement(f.account.revision, { amount: 400, reference: 'test-transfer' });
+          const dto = manualSettlement(f.account.revision, {
+            amount: 400,
+            reference: 'test-transfer',
+          });
           await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
           await finance.createRevenueSettlement(f.lodge.id, dto, f.admin.id);
           const a = await report(f);
@@ -566,7 +669,10 @@ test(
           assert((await db.booking.findUniqueOrThrow({ where: { id: f.booking.id } })).deletedAt);
           await finance.createRevenueSettlement(
             f.lodge.id,
-            manualSettlement(f.account.revision, { amount: 100, reference: 'synthetic-active-payout' }),
+            manualSettlement(f.account.revision, {
+              amount: 100,
+              reference: 'synthetic-active-payout',
+            }),
             f.admin.id,
           );
           assert.equal((await report(f)).summary.payable, '350.00');

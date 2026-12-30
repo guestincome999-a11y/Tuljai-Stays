@@ -201,7 +201,7 @@ export function PaymentAttemptsView() {
         title="Payment Attempts"
       />
 
-      <section aria-label="Attempt totals" className="fin-kpis">
+      {data ? <section aria-label="Attempt totals" className="fin-kpis">
         <FinKpi
           icon="check"
           label="Paid"
@@ -237,7 +237,7 @@ export function PaymentAttemptsView() {
           tone="red"
           value={countOf('FAILED') + countOf('EXPIRED')}
         />
-      </section>
+      </section> : loading ? <div className="fin-skeleton" role="status" aria-label="Loading payment attempt totals" /> : null}
 
       <FinPanel sub={data ? attemptWord(data.totalItems) : undefined} title="All attempts">
         <div className="fin-toolbar">
@@ -254,7 +254,7 @@ export function PaymentAttemptsView() {
                 type="button"
               >
                 {item === 'ALL' ? 'All' : STATUS_LABEL[item]}
-                <b>{item === 'ALL' ? total : countOf(item)}</b>
+                {data ? <b>{item === 'ALL' ? total : countOf(item)}</b> : null}
               </button>
             ))}
           </div>

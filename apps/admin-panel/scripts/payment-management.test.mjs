@@ -97,14 +97,11 @@ function harness({ get, request = async () => fixture, canManage = true }) {
   };
 }
 
-test('Finance Overview renders payment management directly alongside its finance sections', () => {
-  const component = load('../app/admin/finance/page.tsx', {
+test('Finance Overview links to the dedicated Payment Settings page', () => {
+  const overview = readFileSync(new URL('../src/components/finance/FinanceOverview.tsx', import.meta.url), 'utf8');
+  assert.match(overview, /href="\/admin\/payment-settings">\s*Payment Settings/);
+  const component = load('../app/admin/payment-settings/page.tsx', {
     'react/jsx-runtime': { jsx, jsxs: jsx },
-    'next/link': 'Link',
-    '../../../src/components/finance/FinanceStyles': { FinanceStyles: 'Styles' },
-    '../../../src/components/finance/FinanceUi': Object.fromEntries(
-      ['FinHeader', 'FinIcon', 'FinKv', 'FinPanel', 'FinPill'].map((name) => [name, name]),
-    ),
     '../../../src/components/finance/PaymentManagement': { PaymentManagement: 'PaymentManagement' },
     '../../../src/components/PermissionGate': { PermissionGate: 'PermissionGate' },
   });
@@ -114,7 +111,7 @@ test('Finance Overview renders payment management directly alongside its finance
   );
 });
 
-test('all three switches stay visible and editable if audit history fails', async () => {
+test('payment mode and commission controls stay editable if audit history fails', async () => {
   const h = harness({
     get: async (url) => {
       if (url.endsWith('/history')) throw new Error('History unavailable');
@@ -193,10 +190,7 @@ test('partial switch changes independently and saves the backend configuration v
     .find((node) => node.props?.['aria-label'] === 'Partial Booking Payment')
     .props.onClick();
   const switches = h.render().filter((node) => node.props?.role === 'switch');
-  assert.deepEqual(
-    switches.map((node) => node.props['aria-checked']),
-    [false, true, true, false],
-  );
+  assert.deepEqual(switches.map((node) => node.props['aria-checked']), [false, true, true, false]);
   switches
     .find((node) => node.props['aria-label'] === 'Set off partial payment against TJS commission')
     .props.onClick();

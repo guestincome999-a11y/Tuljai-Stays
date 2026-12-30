@@ -13,7 +13,7 @@ export function FinanceStyles() {
       /* Page header */
       .fin-head {
         align-items: center;
-        background: linear-gradient(135deg, #eef4ff 0%, #f6f1ff 100%);
+        background: #fff;
         border: 1px solid var(--color-outline);
         border-radius: 16px;
         display: flex;
@@ -86,32 +86,15 @@ export function FinanceStyles() {
         grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
       }
       .fin-kpi {
-        border: 1px solid;
+        border: 1px solid var(--color-outline);
         border-radius: 16px;
         display: grid;
         gap: 4px;
         min-width: 0;
         padding: 16px 18px;
       }
-      .fin-kpi-blue {
-        background: #eef4ff;
-        border-color: #d3e1ff;
-      }
-      .fin-kpi-green {
-        background: #ecf9f2;
-        border-color: #cdeedd;
-      }
-      .fin-kpi-orange {
-        background: #fff5ea;
-        border-color: #fddfbd;
-      }
-      .fin-kpi-purple {
-        background: #f4efff;
-        border-color: #e1d5fb;
-      }
-      .fin-kpi-red {
-        background: #fff0f0;
-        border-color: #f6d3d3;
+      .fin-kpi {
+        background: #fff;
       }
       .fin-ico {
         align-items: center;
@@ -467,7 +450,7 @@ export function FinanceStyles() {
         gap: 6px;
         justify-content: center;
         line-height: 1;
-        min-height: 36px;
+        min-height: 40px;
         padding: 0 16px;
         text-decoration: none;
         transition:
@@ -477,7 +460,7 @@ export function FinanceStyles() {
         white-space: nowrap;
       }
       .fin-btn:hover:not(:disabled) {
-        background: var(--gradient-primary-hover);
+        background: var(--color-primary);
       }
       .fin-btn:disabled {
         cursor: not-allowed;
@@ -485,7 +468,7 @@ export function FinanceStyles() {
       }
       .fin-btn-sm {
         font-size: 0.74rem;
-        min-height: 32px;
+        min-height: 40px;
         padding: 0 12px;
       }
       .fin-btn-soft {
@@ -513,6 +496,13 @@ export function FinanceStyles() {
       }
       .fin-btn-outline:hover:not(:disabled) {
         background: var(--color-surface-muted);
+      }
+      .fin-btn-text {
+        background: transparent;
+        color: var(--color-accent);
+      }
+      .fin-btn-text:hover:not(:disabled) {
+        background: var(--color-accent-soft);
       }
       .fin-btn-danger {
         background: #ffe9e9;

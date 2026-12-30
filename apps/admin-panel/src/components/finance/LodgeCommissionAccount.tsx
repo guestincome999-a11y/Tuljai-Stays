@@ -2,18 +2,19 @@
 
 import type { LodgeCommissionFinanceReport } from '@tuljai/types';
 import Link from 'next/link';
-import { use, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import {
   createLodgeCommissionSettlement,
   getLodgeCommissionFinanceReport,
   voidLodgeCommissionTransaction,
-} from '../../../../src/api/admin-bi-api';
-import {
-  updateLodgeCommission,
-  type LodgeCommissionType,
-} from '../../../../src/api/admin-governance-api';
-import { FinanceStyles } from '../../../../src/components/finance/FinanceStyles';
+} from '../../api/admin-bi-api';
+import { updateLodgeCommission, type LodgeCommissionType } from '../../api/admin-governance-api';
+import { useAdminAuth } from '../../auth/AdminAuthProvider';
+import { hasPermission } from '../../permissions/permissions';
+import { PermissionGate } from '../PermissionGate';
+
+import { FinanceStyles } from './FinanceStyles';
 import {
   FinBanners,
   FinHeader,
@@ -24,16 +25,12 @@ import {
   RuleSummary,
   SettlementForm,
   SettlementHistoryTable,
-} from '../../../../src/components/finance/FinanceUi';
-import type { SettlementFormValues } from '../../../../src/components/finance/FinanceUi';
-import { PermissionGate } from '../../../../src/components/PermissionGate';
+} from './FinanceUi';
+import type { SettlementFormValues } from './FinanceUi';
 
-export default function LodgeCommissionDetailPage({
-  params,
-}: {
-  params: Promise<{ lodgeId: string }>;
-}) {
-  const { lodgeId } = use(params);
+export function LodgeCommissionAccount({ lodgeId }: { lodgeId: string }) {
+  const auth = useAdminAuth();
+  const canManage = hasPermission(auth.permissions, 'finance.manage');
   const [report, setReport] = useState<LodgeCommissionFinanceReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -141,7 +138,7 @@ export default function LodgeCommissionDetailPage({
         <FinHeader
           actions={
             <>
-              <Link className="fin-btn fin-btn-outline" href="/admin/commission">
+              <Link className="fin-btn fin-btn-outline" href="/admin/finance/commission/accounts">
                 Back to lodges
               </Link>
               <button className="fin-btn fin-btn-soft" onClick={() => void load()} type="button">
@@ -191,13 +188,15 @@ export default function LodgeCommissionDetailPage({
             <section className="fin-split">
               <FinPanel
                 action={
-                  <button
-                    className="fin-btn fin-btn-sm fin-btn-soft"
-                    onClick={() => setEditingRule((value) => !value)}
-                    type="button"
-                  >
-                    {editingRule ? 'Cancel' : 'Edit rule'}
-                  </button>
+                  canManage ? (
+                    <button
+                      className="fin-btn fin-btn-sm fin-btn-soft"
+                      onClick={() => setEditingRule((value) => !value)}
+                      type="button"
+                    >
+                      {editingRule ? 'Cancel' : 'Edit rule'}
+                    </button>
+                  ) : undefined
                 }
                 sub="Active accounting rule"
                 title="Commission configuration"
@@ -276,17 +275,19 @@ export default function LodgeCommissionDetailPage({
                 )}
               </FinPanel>
 
-              <FinPanel
-                sub="Every settlement is stored separately and allocated against the oldest outstanding commission first."
-                title="Record lodge payment"
-              >
-                <SettlementForm onSubmit={settle} requireEvidence />
-              </FinPanel>
+              {canManage ? (
+                <FinPanel
+                  sub="Every settlement is stored separately and allocated against the oldest outstanding commission first."
+                  title="Record lodge payment"
+                >
+                  <SettlementForm onSubmit={settle} requireEvidence />
+                </FinPanel>
+              ) : null}
             </section>
 
             <FinPanel sub="Commission History Manager" title="Booking-level accounting ledger">
               <LedgerTable
-                onVoid={(id) => void voidTransaction(id)}
+                onVoid={canManage ? (id) => void voidTransaction(id) : undefined}
                 transactions={report.transactions}
               />
             </FinPanel>

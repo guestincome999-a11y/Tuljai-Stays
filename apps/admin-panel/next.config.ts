@@ -1,6 +1,31 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  redirects() {
+    return Promise.resolve(
+      [
+        { source: '/admin/revenue', destination: '/admin/finance' },
+        { source: '/admin/revenue/bookings', destination: '/admin/finance/bookings' },
+        { source: '/admin/settlements', destination: '/admin/finance/settlements' },
+        { source: '/admin/commission', destination: '/admin/finance/commission' },
+        {
+          source: '/admin/commission/:lodgeId',
+          destination: '/admin/finance/commission/accounts/:lodgeId',
+        },
+        { source: '/admin/payments', destination: '/admin/finance/transactions/collections' },
+        { source: '/admin/payments/refunds', destination: '/admin/finance/refunds' },
+        { source: '/admin/payments/attempts', destination: '/admin/finance/transactions/attempts' },
+        {
+          source: '/admin/payments/razorpay',
+          destination: '/admin/finance/transactions/collections?method=ONLINE',
+        },
+        {
+          source: '/admin/payments/pay-at-lodge',
+          destination: '/admin/finance/transactions/collections?method=PAY_AT_LODGE',
+        },
+      ].map((route) => ({ ...route, permanent: true })),
+    );
+  },
   headers() {
     return Promise.resolve([
       {

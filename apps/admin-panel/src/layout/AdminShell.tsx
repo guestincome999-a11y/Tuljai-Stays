@@ -297,7 +297,14 @@ export function AdminShell({ children }: PropsWithChildren) {
               <div className="page-heading">
                 <div>
                   <p className="page-crumb">
-                    Admin <b>/</b> {currentItem?.section ?? 'Dashboard'}
+                    Admin <b>/</b>{' '}
+                    {currentItem?.tabGroup === 'finance' && pathname !== '/admin/finance' ? (
+                      <>
+                        <Link href="/admin/finance">Finance</Link> <b>/</b> {currentItem.label}
+                      </>
+                    ) : (
+                      (currentItem?.section ?? 'Dashboard')
+                    )}
                   </p>
                   <h1>{getCurrentTitle(pathname)}</h1>
                 </div>
@@ -305,9 +312,19 @@ export function AdminShell({ children }: PropsWithChildren) {
             )}
             {isDashboard ? <LiveOnlinePaymentsControl /> : null}
             {tabItems.length > 1 ? (
-              <nav aria-label="Section views" className="section-tabs">
+              <nav
+                aria-label="Section views"
+                className={
+                  currentItem?.tabGroup === 'finance'
+                    ? 'section-tabs section-tabs-finance'
+                    : 'section-tabs'
+                }
+              >
                 {tabItems.map((tab) => {
-                  const active = pathname === tab.href || pathname.startsWith(`${tab.href}/`);
+                  const active =
+                    tab.tabGroup === 'finance'
+                      ? currentItem?.href === tab.href
+                      : pathname === tab.href || pathname.startsWith(`${tab.href}/`);
                   return (
                     <Link
                       aria-current={active ? 'page' : undefined}
@@ -784,6 +801,10 @@ export function AdminShell({ children }: PropsWithChildren) {
             .page-heading h1 {
               font-size: 1.25rem;
             }
+            .section-tabs-finance .section-tab {
+              font-size: 0.76rem;
+              padding-inline: 8px;
+            }
           }
           @media (prefers-reduced-motion: reduce) {
             .app-sidebar,
@@ -803,6 +824,7 @@ function isItemActive(pathname: string, item: AdminNavigationItem): boolean {
   const best = getCurrentNavigationItem(pathname);
   if (!best) return false;
   if (best.href === item.href) return true;
+  if (item.tabGroup === 'finance') return false;
   return Boolean(item.tabGroup && item.tabGroup === best.tabGroup);
 }
 

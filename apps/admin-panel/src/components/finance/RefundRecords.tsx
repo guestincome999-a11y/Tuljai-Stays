@@ -65,8 +65,7 @@ export function RefundRecords({
     <div className="refund-records">
       <FinPanel
         title="Refund records"
-        sub="Follow each booking, payment and refund from one place."
-        action={<span className="refund-record-count">{data?.totalItems ?? 0} records</span>}
+        action={data ? <span className="refund-record-count">{data.totalItems} records</span> : null}
       >
         <div className="refund-controls">
           <div className="refund-search-row">

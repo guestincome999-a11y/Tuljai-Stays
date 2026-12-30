@@ -14,3 +14,4 @@ export * from './festival-operations';
 export * from './lodge-financials';
 export * from './payment-configuration';
 export * from './payment-monitoring';
+export * from './admin-finance-workspace';

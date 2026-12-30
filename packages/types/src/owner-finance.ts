@@ -128,7 +128,7 @@ export interface RevenueSettlementDetail extends RevenueSettlementDestination {
   settledAt: string;
   paymentMethod: string;
   notes: string | null;
-  bookings: { bookingId: string; bookingCode: string; commission: string }[];
+  bookings: { bookingId: string; bookingCode: string; commission: string; amountPaise?: string }[];
   totalItems: number;
   page: number;
 }

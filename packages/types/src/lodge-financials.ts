@@ -11,6 +11,9 @@ export interface LodgeFinancialSummary {
   generated: string;
   commission: string;
   deducted: string;
+  commissionOffset: string;
+  commissionSetOff: string;
+  commissionCollectedSeparately: string;
   pending: string;
   refunds: string;
   settled: string;
@@ -25,7 +28,7 @@ export interface LodgeFinancialBooking {
   eligibleReceived: string;
   eligibleGenerated: string;
   settlementStatus:
-    'RECOVERY_REQUIRED' | 'PARTIALLY_SETTLED' | 'SETTLED' | 'UNSETTLED' | 'HELD_FOR_REVIEW';
+    'RECOVERY_REQUIRED' | 'PARTIALLY_SETTLED' | 'SETTLED' | 'UNSETTLED' | 'HELD_FOR_REVIEW' | 'NOT_PAYABLE';
   adjustments: string;
   generated: string;
   held: string;
